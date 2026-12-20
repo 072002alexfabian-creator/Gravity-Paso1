@@ -15,7 +15,7 @@
 
 using namespace gravity;
 
-static constexpr int kCacheVersion = 6;
+static constexpr int kCacheVersion = 7;
 #define U8(x) juce::String::fromUTF8 (x)
 
 bool AudioAnalyzer::decode (const juce::File& file, AudioBuf& song, const Cancel& cancel, const Progress& progress, juce::String& err)
