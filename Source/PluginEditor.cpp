@@ -124,7 +124,7 @@ GravityEditor::Rc GravityEditor::rPrev() { return { 66.f, 247.f, 28.f, 28.f }; }
 GravityEditor::Rc GravityEditor::rNext() { return { 144.f, 247.f, 28.f, 28.f }; }
 GravityEditor::Rc GravityEditor::rTrack() { return { 232.f, 255.f, 104.f, 12.f }; }
 GravityEditor::Rc GravityEditor::rExport() { return { 394.f, 240.f, 148.f, 42.f }; }
-GravityEditor::Rc GravityEditor::rAi() { return { 410.f, 332.f, 132.f, 18.f }; }
+GravityEditor::Rc GravityEditor::rAi() { return { 292.f, 332.f, 250.f, 18.f }; }
 
 float GravityEditor::xOf (juce::int64 s, const Wave& w) const
 {
@@ -361,7 +361,10 @@ void GravityEditor::paintWell (juce::Graphics& g, const Skin& s, const GravityPr
                   U8 ("AISLANDO BATERÍA ") + juce::String ((int) std::round (v.progress * 100.f)) + U8 (" % · CLIC PARA CANCELAR"), 10.f, kInk);
         else
             pill (g, Rc (r.getCentreX() - 118.f, r.getY() + 5.f, 236.f, 18.f), juce::Colours::transparentBlack, s.handle, 2.f, U8 ("ARRASTRA LA ONDA A LA PLAYLIST"), 10.f, s.handle);
-        pill (g, Rc (r.getX() + 8.f, r.getBottom() - 25.f, 176.f, 18.f), kLime, kInk, 2.f, U8 ("LIMPIADO DE ") + juce::String (v.found[v.tab]) + " GOLPES", 10.f, kInk);
+        // el rotulo dice de donde salen los candidatos: solo "IA" si de verdad los aislo Demucs
+        const bool ai = v.mode == GravityProcessor::Mode::AiDone;
+        pill (g, Rc (r.getX() + 8.f, r.getBottom() - 25.f, 196.f, 18.f), ai ? kLime : kPaper, kInk, 2.f,
+              juce::String (v.found[v.tab]) + U8 (ai ? " GOLPES · AISLADOS CON IA" : " GOLPES · MODO CLÁSICO"), 10.f, kInk);
         pill (g, Rc (r.getRight() - 78.f, r.getBottom() - 25.f, 70.f, 18.f), kLime, kInk, 2.f, juce::String ((int) std::round (v.shotMs)) + " ms", 10.f, kInk);
     }
     g.setColour (kInk);
@@ -433,14 +436,29 @@ void GravityEditor::paintFooter (juce::Graphics& g, const Skin& s, const Gravity
     g.fillRect (Rc (4.f, 326.f, kW - 8.f, 30.f));
     g.setColour (kLime);
     g.fillRect (Rc (4.f, 326.f, kW - 8.f, 3.f));
-    g.setColour (s.footText);
-    g.setFont (bodyFont (12.f));
-    g.drawText (U8 ("Arrastra el WAV a la Playlist · 24 bits / 44.1 kHz"), Rc (18.f, 329.f, 380.f, 27.f), juce::Justification::centredLeft, false);
+    using M = GravityProcessor::Mode;
     juce::String t;
     juce::Colour fill = kLime, tc = kInk;
-    if (! v.aiWanted) { t = "IA: APAGADA"; fill = kSlate; tc = kPaper; }
-    else if (! v.aiRuntime) { t = "IA: NO DISPONIBLE"; fill = kPaper; }
-    else t = "IA: ACTIVADA";
+    switch (v.mode)
+    {
+        case M::Classic:   t = U8 ("IA: APAGADA · CLÁSICO"); fill = kSlate; tc = kPaper; break;
+        case M::NoRuntime: t = U8 ("IA: SIN RUNTIME · CLÁSICO"); fill = kPaper; break;
+        case M::AiRunning: t = U8 ("IA: AISLANDO… (CLÁSICO POR AHORA)"); fill = kPaper; break;
+        case M::AiDone:    t = U8 ("IA: ACTIVA (DEMUCS)"); break;
+        case M::AiFailed:  t = U8 ("IA: FALLÓ · CLÁSICO"); fill = kPaper; break;
+    }
+    if (v.mode == M::AiFailed && v.aiError.isNotEmpty())   // el motivo, en el pie, para no ocultarlo
+    {
+        g.setColour (s.footText);
+        g.setFont (bodyFont (11.f));
+        g.drawText (v.aiError.substring (0, 60), Rc (18.f, 329.f, 270.f, 27.f), juce::Justification::centredLeft, true);
+    }
+    else
+    {
+        g.setColour (s.footText);
+        g.setFont (bodyFont (12.f));
+        g.drawText (U8 ("Arrastra el WAV a la Playlist · 24 bits / 44.1 kHz"), Rc (18.f, 329.f, 270.f, 27.f), juce::Justification::centredLeft, true);
+    }
     pill (g, rAi(), fill, kInk, 2.f, t, 10.f, tc);
 }
 

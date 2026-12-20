@@ -7,6 +7,7 @@
 #include <functional>
 
 #include "Common.h"
+#include "../engine/oneshot.h"
 
 // Analisis de la cancion: decodificacion, via rapida (percusion clasica), aislamiento por IA en bloques
 // cancelables y cache en disco. No toca el hilo de audio.

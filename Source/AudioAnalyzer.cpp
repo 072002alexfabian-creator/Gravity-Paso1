@@ -9,7 +9,7 @@
 
 using namespace gravity;
 
-static constexpr int kCacheVersion = 3;
+static constexpr int kCacheVersion = 4;
 
 bool AudioAnalyzer::decode (const juce::File& file, AudioBuf& song, const Cancel& cancel, const Progress& progress, juce::String& err)
 {
@@ -113,7 +113,7 @@ bool AudioAnalyzer::refine (const AudioBuf& song, std::array<Slot, 3>& out, cons
 {
     if (! AiDrums::runtimeAvailable())
     {
-        note = "SIN IA";
+        note = "ONNX Runtime no disponible en este build";
         return false;
     }
     const auto wins = chooseDrumWindows (song, 3, 8.0);
@@ -134,7 +134,7 @@ bool AudioAnalyzer::refine (const AudioBuf& song, std::array<Slot, 3>& out, cons
         if (cancel()) return false;
         if (! ok)
         {
-            note = "IA FALLÓ: " + err;
+            note = err;
             return false;
         }
         auto h = analyzeDrumHits (stem, wins[w].first);
@@ -154,8 +154,8 @@ static juce::File cacheDir()
 
 juce::String AudioAnalyzer::cacheKey (const juce::File& f, bool ai)
 {
-    const juce::SHA256 h (f);
-    return h.toHexString().substring (0, 24) + "_ai" + juce::String (ai ? 1 : 0) + "_v" + juce::String (kCacheVersion);
+    const juce::MD5 h (f);   // MD5 vive en juce_core (SHA256 pide el modulo juce_cryptography)
+    return h.toHexString() + "_" + juce::String (f.getSize()) + "_ai" + juce::String (ai ? 1 : 0) + "_v" + juce::String (kCacheVersion);
 }
 
 void AudioAnalyzer::saveCache (const juce::String& key, const std::array<Slot, 3>& slots)

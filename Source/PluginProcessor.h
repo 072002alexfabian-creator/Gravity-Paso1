@@ -13,12 +13,25 @@ class GravityProcessor : public juce::AudioProcessor
 {
 public:
     enum class Status { Empty, Working, Ready, Error };
+    // De donde salen los candidatos que se ven ahora (nunca se presenta la via clasica como si fuera IA)
+    enum class Mode
+    {
+        Classic,     // IA apagada por el usuario: separacion percusiva clasica
+        NoRuntime,   // la IA esta pedida pero este build / equipo no trae ONNX Runtime: clasica
+        AiRunning,   // candidatos clasicos de la via rapida; la IA sigue aislando en segundo plano
+        AiDone,      // candidatos aislados por HT-Demucs
+        AiFailed     // la IA fallo o falta el modelo (el motivo va en aiError): clasica
+    };
 
     struct View
     {
         Status status = Status::Empty;
     bool refining = false;
+    Mode mode = Mode::Classic;
+    juce::String aiError;
         float progress = 0;
+        Mode mode = Mode::Classic;
+        juce::String aiError;
         bool refining = false;   // la IA sigue aislando en segundo plano (ya hay candidatos de la via rapida)
         juce::String text;       // lo que esta haciendo / el error
         juce::String song;
@@ -84,6 +97,8 @@ private:
     bool dark = false, aiWanted = true;
     Status status = Status::Empty;
     bool refining = false;
+    Mode mode = Mode::Classic;
+    juce::String aiError;
     float progress = 0;
     juce::String text, songName;
     gravity::AudioBuf lastOut;          // el golpe terminado (lo que se exporta)

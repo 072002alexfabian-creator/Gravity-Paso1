@@ -58,7 +58,7 @@ private:
     static int total (const std::array<Slot, 3>& s) { return (int) (s[0].c.size() + s[1].c.size() + s[2].c.size()); }
 
     // pone los candidatos en pantalla conservando la pestana y, si se puede, el golpe elegido
-    void publish (std::array<Slot, 3> fresh, bool refining, const juce::String& note)
+    void publish (std::array<Slot, 3> fresh, bool refining, Mode mode, const juce::String& err = {})
     {
         {
             const juce::ScopedLock sl (proc.lock);
@@ -68,8 +68,10 @@ private:
                 for (int t = 0; t < 3; ++t) if (! proc.slots[(size_t) t].c.empty()) { proc.tab = t; break; }
             proc.status = total (proc.slots) > 0 ? Status::Ready : Status::Error;
             proc.refining = refining;
+            proc.mode = mode;
+            proc.aiError = err;
             proc.progress = 0.1f;
-            proc.text = total (proc.slots) > 0 ? note : juce::String::fromUTF8 ("No encontré golpes limpios de batería en esta canción.");
+            proc.text = total (proc.slots) > 0 ? juce::String() : juce::String::fromUTF8 ("No encontré golpes limpios de batería en esta canción.");
         }
         proc.publishClip();
         proc.notify();
@@ -95,9 +97,9 @@ private:
         const bool ai = useAi && AiDrums::runtimeAvailable();
         std::array<Slot, 3> cached;
         const auto keyAi = AudioAnalyzer::cacheKey (file, true), keyFast = AudioAnalyzer::cacheKey (file, false);
-        if (ai && AudioAnalyzer::loadCache (keyAi, cached)) { publish (std::move (cached), false, {}); return; }
+        if (ai && AudioAnalyzer::loadCache (keyAi, cached)) { publish (std::move (cached), false, Mode::AiDone); return; }
         const bool haveFast = AudioAnalyzer::loadCache (keyFast, cached);
-        if (haveFast && ! ai) { publish (std::move (cached), false, useAi ? "SIN IA" : juce::String()); return; }
+        if (haveFast && ! ai) { publish (std::move (cached), false, useAi ? Mode::NoRuntime : Mode::Classic); return; }
 
         AudioBuf song;
         juce::String err;
@@ -115,7 +117,7 @@ private:
             if (cancelled()) return;
             AudioAnalyzer::saveCache (keyFast, cached);
         }
-        publish (cached, ai, useAi && ! ai ? juce::String ("SIN IA") : juce::String());
+        publish (cached, ai, ! useAi ? Mode::Classic : (ai ? Mode::AiRunning : Mode::NoRuntime));
         if (! ai) return;
 
         // 2) refinado con IA en segundo plano (cancelable). Si falla o se cancela, se conserva la via rapida.
@@ -126,19 +128,22 @@ private:
         {
             const juce::ScopedLock sl (proc.lock);
             proc.refining = false;
+            proc.mode = Mode::AiFailed;
+            proc.aiError = juce::String::fromUTF8 ("cancelada");
             proc.text = {};
             return;
         }
         if (ok)
         {
             AudioAnalyzer::saveCache (keyAi, refined);
-            publish (std::move (refined), false, {});
+            publish (std::move (refined), false, Mode::AiDone);
         }
         else
         {
             const juce::ScopedLock sl (proc.lock);
             proc.refining = false;
-            proc.text = note;
+            proc.mode = Mode::AiFailed;   // se conservan los candidatos de la via clasica, pero rotulados como tales
+            proc.aiError = note.isEmpty() ? juce::String::fromUTF8 ("sin resultados de la IA") : note;
         }
     }
 };
@@ -192,7 +197,7 @@ GravityProcessor::View GravityProcessor::getView() const
 {
     View v;
     const juce::ScopedLock sl (lock);
-    v.status = status; v.refining = refining; v.progress = progress; v.text = text; v.song = songName;
+    v.status = status; v.refining = refining; v.mode = mode; v.aiError = aiError; v.progress = progress; v.text = text; v.song = songName;
     v.tab = tab; v.clean = clean; v.dark = dark; v.aiWanted = aiWanted;
     v.aiRuntime = AiDrums::runtimeAvailable();
     for (int t = 0; t < 3; ++t) v.found[t] = slots[(size_t) t].found;
