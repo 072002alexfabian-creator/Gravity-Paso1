@@ -1,0 +1,35 @@
+name: build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows-vst3:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configurar
+        run: cmake -S . -B build
+      - name: Compilar
+        shell: bash
+        run: |
+          set +e
+          cmake --build build --config Release --target Gravity_VST3 -j 4 2>&1 | tee build.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" != "0" ]; then
+            grep -E "error C[0-9]+|error:|fatal error|LNK[0-9]+" build.log | sort -u | head -n 10 | while IFS= read -r line; do
+              line="${line//$'\r'/}"
+              echo "::error::${line:0:900}"
+            done
+          fi
+          exit $code
+      - name: Empaquetar
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp -r build/Gravity_artefacts/Release/VST3/Gravity.vst3 dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Gravity-VST3-Windows
+          path: dist/
