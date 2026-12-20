@@ -1,0 +1,71 @@
+// Gravity engine - analisis de la cancion COMPLETA por bloques con contexto (C++17 puro, sin JUCE).
+//
+//  planTiles     divide la cancion en bloques: cada uno tiene un nucleo propio de ~6.6 s y 0.6 s de contexto a cada lado.
+//  analyzeTile   detecta / clasifica / puntua los golpes de la bateria aislada de UN bloque y se queda solo con los
+//                que empiezan dentro de su nucleo. Asi ningun golpe se cuenta dos veces y los de las costuras se
+//                miden con audio real a ambos lados (el contexto), sin sumar stems en las uniones.
+//  HitPool       reune los resultados de todos los bloques (clasicos y/o de IA), en cualquier orden y desde varios
+//                hilos, y devuelve en cualquier momento los mejores golpes de toda la cancion.
+#pragma once
+#include <mutex>
+#include <vector>
+
+#include "oneshot.h"
+
+namespace gravity {
+
+constexpr double kTileCoreSec = 6.6;      // 6.6 + 2 x 0.6 = 7.8 s: justo un segmento de HT-Demucs
+constexpr double kTileOverlapSec = 0.6;
+constexpr int kKeepShotsPerType = 16;     // audio de los 16 mejores por tipo y capa; del resto solo se guardan los datos
+
+struct Tile {
+    int index = 0;
+    double t0 = 0, t1 = 0;        // audio con contexto que se separa / analiza (segundos de la cancion)
+    double own0 = 0, own1 = 0;    // golpes propios del bloque: own0 <= tiempo < own1
+};
+
+std::vector<Tile> planTiles(double totalSec, double coreSec = kTileCoreSec, double overlapSec = kTileOverlapSec);
+
+// Copia estereo del tramo [t0, t1) de la cancion (el original no se toca).
+AudioBuf sliceTile(const AudioBuf& song, const Tile& tile);
+
+// 'stem' es la bateria aislada (o el residuo percusivo) del tramo sliceTile(song, tile).
+// Devuelve solo golpes propios del bloque, de tipo reconocido y con limpieza >= kMinCleanliness.
+std::vector<DrumHit> analyzeTile(const AudioBuf& stem, const Tile& tile);
+
+class HitPool {
+public:
+    explicit HitPool(int tileCount);
+
+    // Guarda (o reemplaza) el resultado de un bloque. ai = true: lo aislo la red neuronal.
+    void setTile(int tile, std::vector<DrumHit> hits, bool ai);
+    // Descarta todo lo que vino de la IA (si falla a mitad): vuelve a ser puramente clasico.
+    void dropAi();
+
+    int tileCount() const { return (int)tiles_.size(); }
+    int tilesDone() const;      // bloques con algun resultado (clasico o IA)
+    int tilesAi() const;        // bloques cuyo resultado es de la IA
+    bool complete() const { return tilesDone() == tileCount(); }
+    bool fullyAi() const { return tilesAi() == tileCount(); }
+    int found(int type) const;  // golpes de ese tipo que pasan el umbral de limpieza, en todos los bloques hechos
+
+    // Los n mejores de toda la cancion (mejor primero, separados al menos 0.45 s). Por bloque se usa el
+    // resultado de la IA si lo hay y, si no, el clasico.
+    std::vector<DrumHit> best(int type, int n) const;
+
+private:
+    struct Layer {
+        bool done = false;
+        std::vector<DrumHit> hits;
+    };
+    struct TileSlot {
+        Layer classic, ai;
+    };
+    const Layer* active(const TileSlot& s) const { return s.ai.done ? &s.ai : (s.classic.done ? &s.classic : nullptr); }
+    void trim(bool ai);   // quita el audio de los que no estan entre los mejores de su tipo (ahorra memoria)
+
+    mutable std::mutex mu_;
+    std::vector<TileSlot> tiles_;
+};
+
+}  // namespace gravity

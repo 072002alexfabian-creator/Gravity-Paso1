@@ -8,37 +8,52 @@
 #include <functional>
 
 #include "Common.h"
-#include "../engine/oneshot.h"
+#include "../engine/fulltrack.h"
 
-// Analisis de la cancion: decodificacion, via rapida (percusion clasica), aislamiento por IA en bloques
-// cancelables y cache en disco. No toca el hilo de audio.
+// Analisis de la CANCION COMPLETA, de principio a fin:
+//   decode        -> 44.1 kHz estereo (el original estereo no se toca nunca: de el salen el recorte y la exportacion)
+//   tileOrder     -> bloques con mas percusion primero (el primero da candidatos en menos de 1 s)
+//   analyzeClassic-> todos los bloques con la separacion percusiva clasica, repartidos en un ThreadPool
+//   analyzeAi     -> (opcional) HT-Demucs bloque a bloque, solo el stem de bateria; cada bloque reemplaza al clasico
+// Ninguna de estas funciones toca el hilo de audio. Todas son cancelables.
 class AudioAnalyzer
 {
 public:
     using Cancel = std::function<bool()>;                                  // true = cancelar
-    using Progress = std::function<void (float, const juce::String&)>;
+    using Progress = std::function<void (float, const juce::String&)>;     // 0..1 de la fase en curso + rotulo
 
-    // WAV / MP3 / FLAC -> estereo a 44.1 kHz. El audio original estereo queda intacto para recortar y exportar.
+    // Lo que se ve en pantalla en un momento dado: los 5 mejores golpes de cada tipo de TODA la cancion analizada hasta ahora.
+    struct Snapshot
+    {
+        std::array<gravity::Slot, 3> slots;
+        int tiles = 0, tilesDone = 0, tilesAi = 0;
+        bool complete() const { return tilesDone >= tiles && tiles > 0; }
+    };
+    using OnSnapshot = std::function<void (const Snapshot&)>;   // puede llamarse desde varios hilos, pero nunca a la vez
+
+    // WAV / MP3 / FLAC -> estereo a 44.1 kHz.
     static bool decode (const juce::File&, gravity::AudioBuf& out, const Cancel&, const Progress&, juce::String& err);
-
-    // Via rapida: un tramo inicial (20 s por defecto) con la separacion percusiva clasica.
-    // startSec < 0: el mejor tramo; startSec >= 0: ese rango (ventana inicial o seleccion).
-    static std::array<gravity::Slot, 3> fastPass (const gravity::AudioBuf& song, double seconds = 20.0, double startSec = -1.0);
 
     // Instala juce::dsp::FFT como unica FFT de la deteccion y la clasificacion del motor.
     static void installFft();
 
-    // Aislamiento con IA (HT-Demucs) de 3 tramos, en bloques; devuelve false si se cancela o no hay IA.
-    static bool refine (const gravity::AudioBuf& song, std::array<gravity::Slot, 3>& out, const Cancel&, const Progress&, juce::String& note);
+    // Orden de los bloques: mas actividad de bombo + caja a la vez primero. Flujo espectral con juce::dsp::FFT
+    // (orden 10, ventana Hann) sobre un downmix mono dedicado; el buffer estereo no se modifica.
+    static std::vector<int> tileOrder (const gravity::AudioBuf& song, const std::vector<gravity::Tile>& tiles);
 
-    // Cache por hash del archivo + parametros (IA si/no + version del analisis).
+    // Fase 1: cancion completa con separacion percusiva clasica. El primer bloque se hace en el hilo que llama
+    // (candidatos en < 1 s); el resto va a un ThreadPool. false = cancelado.
+    static bool analyzeClassic (const gravity::AudioBuf& song, const std::vector<gravity::Tile>& tiles, const std::vector<int>& order,
+                                gravity::HitPool& pool, const Cancel&, const Progress&, const OnSnapshot&);
+
+    // Fase 2: HT-Demucs (solo el stem de bateria), un bloque cada vez. false = cancelado o fallo ('note' dice por que).
+    static bool analyzeAi (const gravity::AudioBuf& song, const std::vector<gravity::Tile>& tiles, const std::vector<int>& order,
+                           gravity::HitPool& pool, const Cancel&, const Progress&, const OnSnapshot&, juce::String& note);
+
+    static Snapshot snapshot (const gravity::HitPool&);
+
+    // Cache en disco por hash del archivo + modo del motor (IA si/no + version del analisis).
     static juce::String cacheKey (const juce::File&, bool ai);
     static bool loadCache (const juce::String& key, std::array<gravity::Slot, 3>& out);
     static void saveCache (const juce::String& key, const std::array<gravity::Slot, 3>& slots);
-
-    // Tramos con mas bateria: flujo espectral con juce::dsp::FFT (orden 10, ventana Hann) sobre un downmix mono.
-    // El buffer estereo original no se toca (se usa para recortar y exportar).
-    static std::vector<std::pair<double, double>> chooseWindows (const gravity::AudioBuf& song, int count, double windowSec);
-
-    static std::array<gravity::Slot, 3> pick (const std::vector<gravity::DrumHit>& hits);
 };

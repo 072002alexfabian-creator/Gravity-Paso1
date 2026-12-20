@@ -151,7 +151,7 @@ GravityEditor::Hit GravityEditor::hitTest (juce::Point<float> p, const GravityPr
         if (rNext().contains (p)) return Hit::Next;
         if (rTrack().expanded (8.f, 12.f).contains (p)) return Hit::Clean;
         if (rExport().contains (p)) return Hit::Export;
-        if (v.refining && juce::Rectangle<float> (rWell().getCentreX() - 140.f, rWell().getY() + 4.f, 280.f, 20.f).contains (p)) return Hit::Cancel;
+        if (v.refining && juce::Rectangle<float> (rWell().getCentreX() - 160.f, rWell().getY() + 4.f, 320.f, 20.f).contains (p)) return Hit::Cancel;
         const auto& m = v.marks;
         const auto& w = *v.wave;
         const float xs = xOf (m.start, w), xf = xOf (m.fadeStart, w), xe = xOf (m.end, w);
@@ -299,7 +299,7 @@ void GravityEditor::paintWell (juce::Graphics& g, const Skin& s, const GravityPr
     {
         g.setColour (kLime);
         g.setFont (titleFont (20.f));
-        g.drawText (v.text.isEmpty() ? U8 ("ANALIZANDO") : v.text, Rc (r.getX(), r.getY() + 22.f, r.getWidth(), 30.f), juce::Justification::centred, true);
+        g.drawText ((v.text.isEmpty() ? U8 ("ANALIZANDO") : v.text) + " " + juce::String ((int) std::round (v.progress * 100.f)) + " %", Rc (r.getX(), r.getY() + 22.f, r.getWidth(), 30.f), juce::Justification::centred, true);
         const Rc bar (r.getCentreX() - 150.f, r.getY() + 62.f, 300.f, 14.f);
         g.setColour (s.dash == kInk ? kSlate : kTrack);
         g.fillRoundedRectangle (bar, 7.f);
@@ -356,15 +356,19 @@ void GravityEditor::paintWell (juce::Graphics& g, const Skin& s, const GravityPr
             g.drawEllipse (hx - 6.f, kWy0 - 6.f, 12.f, 12.f, 2.f);
         }
 
-        if (v.refining)   // la IA sigue aislando: progreso visible y cancelable con un clic
-            pill (g, Rc (r.getCentreX() - 140.f, r.getY() + 4.f, 280.f, 20.f), kLime, kInk, 2.f,
-                  U8 ("AISLANDO BATERÍA ") + juce::String ((int) std::round (v.progress * 100.f)) + U8 (" % · CLIC PARA CANCELAR"), 10.f, kInk);
+        if (v.refining)   // sigue analizando el resto de la cancion: progreso real de la fase en curso, cancelable con un clic
+            pill (g, Rc (r.getCentreX() - 160.f, r.getY() + 4.f, 320.f, 20.f), kLime, kInk, 2.f,
+                  (v.text.isEmpty() ? U8 ("ANALIZANDO") : v.text) + " " + juce::String ((int) std::round (v.progress * 100.f)) + U8 (" % · CLIC PARA CANCELAR"), 10.f, kInk);
         else
             pill (g, Rc (r.getCentreX() - 118.f, r.getY() + 5.f, 236.f, 18.f), juce::Colours::transparentBlack, s.handle, 2.f, U8 ("ARRASTRA LA ONDA A LA PLAYLIST"), 10.f, s.handle);
         // el rotulo dice de donde salen los candidatos: solo "IA" si de verdad los aislo Demucs
         const bool ai = v.mode == GravityProcessor::Mode::AiDone;
+        const bool mixed = v.mode == GravityProcessor::Mode::AiRunning && v.aiPct > 0;
+        juce::String src = ai ? U8 (" GOLPES · AISLADOS CON IA") : (mixed ? U8 (" GOLPES · MEZCLA IA / CLÁSICO") : U8 (" GOLPES · MODO CLÁSICO"));
+        if (! v.refining && v.coverage < 0.999f)   // se cancelo: lo que se ve es solo la parte ya analizada
+            src = U8 (" GOLPES · ") + juce::String ((int) std::round (v.coverage * 100.f)) + U8 (" % ANALIZADO");
         pill (g, Rc (r.getX() + 8.f, r.getBottom() - 25.f, 196.f, 18.f), ai ? kLime : kPaper, kInk, 2.f,
-              juce::String (v.found[v.tab]) + U8 (ai ? " GOLPES · AISLADOS CON IA" : " GOLPES · MODO CLÁSICO"), 10.f, kInk);
+              juce::String (v.found[v.tab]) + src, 10.f, kInk);
         pill (g, Rc (r.getRight() - 78.f, r.getBottom() - 25.f, 70.f, 18.f), kLime, kInk, 2.f, juce::String ((int) std::round (v.shotMs)) + " ms", 10.f, kInk);
     }
     g.setColour (kInk);
@@ -444,7 +448,8 @@ void GravityEditor::paintFooter (juce::Graphics& g, const Skin& s, const Gravity
     {
         case M::Classic:   t = U8 ("IA: APAGADA · CLÁSICO"); fill = kSlate; tc = kPaper; break;
         case M::NoRuntime: t = U8 ("IA: SIN RUNTIME · CLÁSICO"); fill = kPaper; break;
-        case M::AiRunning: t = U8 ("IA: AISLANDO… (CLÁSICO POR AHORA)"); fill = kPaper; break;
+        case M::AiQueued:  t = U8 ("IA: EN COLA · CLÁSICO POR AHORA"); fill = kPaper; break;
+        case M::AiRunning: t = v.aiPct > 0 ? U8 ("IA: ") + juce::String (v.aiPct) + U8 (" % AISLADO · RESTO CLÁSICO") : U8 ("IA: AISLANDO… (CLÁSICO POR AHORA)"); fill = kPaper; break;
         case M::AiDone:    t = U8 ("IA: ACTIVA (DEMUCS)"); break;
         case M::AiFailed:  t = U8 ("IA: FALLÓ · CLÁSICO"); fill = kPaper; break;
     }

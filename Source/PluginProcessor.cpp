@@ -1,5 +1,7 @@
 #include "PluginProcessor.h"
 
+#include <cmath>
+
 #include "AiDrums.h"
 #include "AudioAnalyzer.h"
 #include "PluginEditor.h"
@@ -13,6 +15,8 @@ static const char* kNames[3] = { "Kick", "Snare", "Clap" };
 juce::String GravityProcessor::typeName (int t) { return kNames[juce::jlimit (0, 2, t)]; }
 
 // ======================================================================= trabajo en segundo plano
+// Cancion completa: decodificar -> bloques (los de mas percusion primero) -> fase clasica en un ThreadPool ->
+// (si hay IA de verdad) fase HT-Demucs bloque a bloque. Cada bloque terminado mejora los candidatos en pantalla.
 class GravityProcessor::Worker : public juce::Thread
 {
 public:
@@ -35,17 +39,19 @@ public:
     }
 
 private:
+    using Snap = AudioAnalyzer::Snapshot;
+
     GravityProcessor& proc;
     juce::File file;
     bool useAi;
 
     bool cancelled() const { return threadShouldExit(); }
-    void set (float prog, const juce::String& txt)
+    void set (float prog, const juce::String& label)   // progreso de la fase en curso; la interfaz le anade el " n %"
     {
         {
             const juce::ScopedLock sl (proc.lock);
-            proc.progress = prog;
-            proc.text = txt;
+            proc.progress = juce::jlimit (0.0f, 1.0f, prog);
+            proc.text = label;
         }
         proc.notify();
     }
@@ -58,24 +64,59 @@ private:
     }
     static int total (const std::array<Slot, 3>& s) { return (int) (s[0].c.size() + s[1].c.size() + s[2].c.size()); }
 
-    // pone los candidatos en pantalla conservando la pestana y, si se puede, el golpe elegido
-    void publish (std::array<Slot, 3> fresh, bool refining, Mode mode, const juce::String& err = {})
+    // Pone en pantalla los mejores golpes de TODA la cancion analizada hasta ahora. Conserva la pestana y, si el usuario ya
+    // eligio o edito un golpe, ese mismo golpe (se reconoce por su segundo en la cancion) aunque el orden cambie.
+    void show (const Snap& s, bool refining, Mode mode, const juce::String& err = {})
     {
         {
             const juce::ScopedLock sl (proc.lock);
-            for (int t = 0; t < 3; ++t) fresh[(size_t) t].cur = std::min (proc.slots[(size_t) t].cur, std::max (0, (int) fresh[(size_t) t].c.size() - 1));
+            std::array<Slot, 3> fresh = s.slots;
+            for (int t = 0; t < 3; ++t)
+            {
+                auto& f = fresh[(size_t) t];
+                const auto& old = proc.slots[(size_t) t];
+                f.cur = 0;
+                if (f.c.empty()) continue;
+                if (proc.userTouched && ! old.c.empty())
+                {
+                    const auto& oc = old.c[(size_t) juce::jlimit (0, (int) old.c.size() - 1, old.cur)];
+                    f.cur = juce::jlimit (0, (int) f.c.size() - 1, old.cur);
+                    for (size_t i = 0; i < f.c.size(); ++i)
+                        if (std::abs (f.c[i].timeSec - oc.timeSec) < 0.001) { f.cur = (int) i; f.c[i].m = oc.m; break; }
+                }
+            }
             proc.slots = std::move (fresh);
             if (proc.slots[(size_t) proc.tab].c.empty())
                 for (int t = 0; t < 3; ++t) if (! proc.slots[(size_t) t].c.empty()) { proc.tab = t; break; }
-            proc.status = total (proc.slots) > 0 ? Status::Ready : Status::Error;
-            proc.refining = refining;
+
+            proc.coverage = s.tiles > 0 ? (float) s.tilesDone / (float) s.tiles : 1.0f;
+            proc.aiPct = s.tiles > 0 ? (int) std::lround (100.0 * s.tilesAi / s.tiles) : 0;
             proc.mode = mode;
             proc.aiError = err;
-            proc.progress = 0.1f;
-            proc.text = total (proc.slots) > 0 ? juce::String() : juce::String::fromUTF8 ("No encontré golpes limpios de batería en esta canción.");
+            if (total (proc.slots) > 0)
+            {
+                proc.status = Status::Ready;
+                proc.refining = refining;
+            }
+            else if (s.complete() || ! refining)
+            {
+                proc.status = Status::Error;
+                proc.refining = false;
+                proc.text = juce::String::fromUTF8 ("No encontré golpes limpios de batería en esta canción.");
+            }   // si no: sigue la tarjeta de progreso hasta que algun bloque aporte candidatos
+            if (! refining && proc.status == Status::Ready) { proc.text = {}; proc.progress = 1.0f; }
         }
         proc.publishClip();
         proc.notify();
+    }
+
+    static Snap fromSlots (const std::array<Slot, 3>& slots, bool ai)
+    {
+        Snap s;
+        s.slots = slots;
+        s.tiles = s.tilesDone = 1;     // un resultado de cache es de la cancion entera
+        s.tilesAi = ai ? 1 : 0;
+        return s;
     }
 
     void work()
@@ -85,6 +126,9 @@ private:
             proc.status = Status::Working;
             proc.refining = false;
             proc.progress = 0;
+            proc.coverage = 0;
+            proc.aiPct = 0;
+            proc.userTouched = false;
             proc.text = U8 ("LEYENDO CANCIÓN");
             proc.songName = file.getFileNameWithoutExtension();
             for (auto& s : proc.slots) s = Slot();
@@ -94,14 +138,17 @@ private:
         const auto prog = [this] (float v, const juce::String& t) { set (v, t); };
         const auto stop = [this] { return cancelled(); };
 
-        // 0) cache por hash del archivo + parametros
+        // 0) cache en disco por hash del archivo + modo del motor: una cancion ya analizada vuelve al instante
         const bool ai = useAi && AiDrums::runtimeAvailable();
         std::array<Slot, 3> cached;
         const auto keyAi = AudioAnalyzer::cacheKey (file, true), keyFast = AudioAnalyzer::cacheKey (file, false);
-        if (ai && AudioAnalyzer::loadCache (keyAi, cached)) { publish (std::move (cached), false, Mode::AiDone); return; }
+        if (ai && AudioAnalyzer::loadCache (keyAi, cached)) { show (fromSlots (cached, true), false, Mode::AiDone); return; }
         const bool haveFast = AudioAnalyzer::loadCache (keyFast, cached);
-        if (haveFast && ! ai) { publish (std::move (cached), false, useAi ? Mode::NoRuntime : Mode::Classic); return; }
+        const Mode classicMode = ! useAi ? Mode::Classic : Mode::NoRuntime;
+        if (haveFast && ! ai) { show (fromSlots (cached, false), false, classicMode); return; }
+        if (haveFast) show (fromSlots (cached, false), true, Mode::AiQueued);   // ya hay candidatos mientras la IA trabaja
 
+        // 1) decodificar: el audio original estereo queda intacto; todo lo demas trabaja sobre copias
         AudioBuf song;
         juce::String err;
         if (! AudioAnalyzer::decode (file, song, stop, prog, err))
@@ -110,42 +157,48 @@ private:
             return;
         }
 
-        // 1) via rapida: tramo inicial, separacion clasica. Puebla KICK / SNARE / CLAP de inmediato.
-        if (! haveFast)
-        {
-            set (0.09f, U8 ("AISLANDO PERCUSIÓN"));
-            cached = AudioAnalyzer::fastPass (song, 20.0);
-            if (cancelled()) return;
-            AudioAnalyzer::saveCache (keyFast, cached);
-        }
-        publish (cached, ai, ! useAi ? Mode::Classic : (ai ? Mode::AiRunning : Mode::NoRuntime));
-        if (! ai) return;
+        // 2) bloques de toda la cancion, los de mas percusion primero
+        const auto tiles = planTiles (song.seconds());
+        const auto order = AudioAnalyzer::tileOrder (song, tiles);
+        HitPool pool ((int) tiles.size());
+        const Mode whileClassic = ai ? Mode::AiQueued : classicMode;
 
-        // 2) refinado con IA en segundo plano (cancelable). Si falla o se cancela, se conserva la via rapida.
-        juce::String note;
-        std::array<Slot, 3> refined;
-        const bool ok = AudioAnalyzer::refine (song, refined, stop, [this] (float v, const juce::String& t) { set (v, t); }, note);
-        if (cancelled())
+        // 3) fase clasica sobre el 100 % de la cancion, en varios hilos. Con cache clasica ya mostrada no se vuelve a pintar.
+        set (0.0f, U8 ("SEPARANDO PERCUSIÓN"));
+        const bool okClassic = AudioAnalyzer::analyzeClassic (song, tiles, order, pool, stop, prog, [&] (const Snap& s)
         {
-            const juce::ScopedLock sl (proc.lock);
-            proc.refining = false;
-            proc.mode = Mode::AiFailed;
-            proc.aiError = juce::String::fromUTF8 ("cancelada");
-            proc.text = {};
+            if (! haveFast) show (s, true, whileClassic);
+        });
+        if (! okClassic)   // cancelado: se conserva lo que ya se analizo, rotulado como parcial (cobertura < 100 %)
+        {
+            if (pool.tilesDone() > 0 && ! haveFast)
+                show (AudioAnalyzer::snapshot (pool), false, ai ? Mode::AiFailed : classicMode, ai ? U8 ("cancelada") : juce::String());
+            else
+            {
+                const juce::ScopedLock sl (proc.lock);
+                proc.refining = false;
+                if (ai) { proc.mode = Mode::AiFailed; proc.aiError = U8 ("cancelada"); }
+            }
             return;
         }
-        if (ok)
+        Snap classicSnap = AudioAnalyzer::snapshot (pool);
+        AudioAnalyzer::saveCache (keyFast, classicSnap.slots);
+        if (! ai) { show (classicSnap, false, classicMode); return; }
+        show (classicSnap, true, Mode::AiRunning);
+
+        // 4) IA: HT-Demucs solo en el stem de bateria, bloque a bloque; cada bloque listo reemplaza al clasico
+        juce::String note;
+        const bool okAi = AudioAnalyzer::analyzeAi (song, tiles, order, pool, stop, prog, [&] (const Snap& s) { show (s, true, Mode::AiRunning); }, note);
+        if (okAi)
         {
-            AudioAnalyzer::saveCache (keyAi, refined);
-            publish (std::move (refined), false, Mode::AiDone);
+            const Snap aiSnap = AudioAnalyzer::snapshot (pool);
+            AudioAnalyzer::saveCache (keyAi, aiSnap.slots);
+            show (aiSnap, false, Mode::AiDone);
+            return;
         }
-        else
-        {
-            const juce::ScopedLock sl (proc.lock);
-            proc.refining = false;
-            proc.mode = Mode::AiFailed;   // se conservan los candidatos de la via clasica, pero rotulados como tales
-            proc.aiError = note.isEmpty() ? juce::String::fromUTF8 ("sin resultados de la IA") : note;
-        }
+        pool.dropAi();   // a medias no cuenta como IA: vuelven los candidatos clasicos, rotulados como tales
+        show (AudioAnalyzer::snapshot (pool), false, Mode::AiFailed,
+              cancelled() ? juce::String (U8 ("cancelada")) : (note.isEmpty() ? U8 ("sin resultados de la IA") : note));
     }
 };
 
@@ -208,7 +261,7 @@ GravityProcessor::View GravityProcessor::getView() const
     View v;
     const juce::ScopedLock sl (lock);
     v.status = status; v.refining = refining; v.mode = mode; v.aiStatus = aiStatusCached; v.aiError = aiError; v.progress = progress; v.text = text; v.song = songName;
-    v.tab = tab; v.clean = clean; v.dark = dark; v.aiWanted = aiWanted;
+    v.coverage = coverage; v.aiPct = aiPct; v.tab = tab; v.clean = clean; v.dark = dark; v.aiWanted = aiWanted;
     v.aiRuntime = AiDrums::runtimeAvailable();
     for (int t = 0; t < 3; ++t) v.found[t] = slots[(size_t) t].found;
     const auto& s = slots[(size_t) tab];
@@ -238,6 +291,7 @@ void GravityProcessor::stepCand (int dir)
         if (s.c.empty()) return;
         const int n = (int) s.c.size();
         s.cur = ((s.cur + dir) % n + n) % n;
+        userTouched = true;
     }
     publishClip(); preview(); notify();
 }
@@ -261,6 +315,7 @@ void GravityProcessor::setMarks (const Marks& m)
         k.end = juce::jlimit<juce::int64> (k.start + kMinHitSamples, n, k.end);
         k.fadeStart = juce::jlimit<juce::int64> (k.start, k.end, k.fadeStart);
         c.m = k;
+        userTouched = true;
     }
     publishClip(); notify();
 }

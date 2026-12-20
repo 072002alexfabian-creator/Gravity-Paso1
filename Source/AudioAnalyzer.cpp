@@ -1,9 +1,12 @@
 #include "AudioAnalyzer.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <stdexcept>
 
 #include "AiDrums.h"
 #include "../engine/internal.h"
@@ -11,7 +14,8 @@
 
 using namespace gravity;
 
-static constexpr int kCacheVersion = 4;
+static constexpr int kCacheVersion = 5;
+#define U8(x) juce::String::fromUTF8 (x)
 
 bool AudioAnalyzer::decode (const juce::File& file, AudioBuf& song, const Cancel& cancel, const Progress& progress, juce::String& err)
 {
@@ -36,7 +40,7 @@ bool AudioAnalyzer::decode (const juce::File& file, AudioBuf& song, const Cancel
         if (rd->numChannels < 2) tmp.copyFrom (1, 0, tmp, 0, 0, c);
         in.copyFrom (0, (int) pos, tmp, 0, 0, c);
         in.copyFrom (1, (int) pos, tmp, 1, 0, c);
-        progress (0.08f * (float) pos / (float) n, juce::String::fromUTF8 ("LEYENDO CANCIÓN"));
+        progress ((float) pos / (float) n, U8 ("LEYENDO CANCIÓN"));
     }
     const double sr = rd->sampleRate;
     song.sr = 44100;
@@ -63,38 +67,42 @@ bool AudioAnalyzer::decode (const juce::File& file, AudioBuf& song, const Cancel
     return true;
 }
 
-std::array<Slot, 3> AudioAnalyzer::pick (const std::vector<DrumHit>& all)
+// ------------------------------------------------------------------ resultados a pantalla
+AudioAnalyzer::Snapshot AudioAnalyzer::snapshot (const HitPool& pool)
 {
-    std::array<Slot, 3> fresh;
+    Snapshot s;
+    s.tiles = pool.tileCount();
+    s.tilesDone = pool.tilesDone();
+    s.tilesAi = pool.tilesAi();
     for (int t = 0; t < 3; ++t)
     {
-        int found = 0;
-        const auto best = pickBest (all, (SoundType) t, 5, &found);
-        fresh[(size_t) t].found = found;
-        for (const auto& h : best)
+        auto& slot = s.slots[(size_t) t];
+        slot.found = pool.found (t);
+        for (const auto& h : pool.best (t, 5))
         {
             Cand c;
             c.raw = std::make_shared<Wave>();
-            c.raw->buf = h.shot;
+            c.raw->buf = h.shot;     // audio estereo tal cual salio de la bateria aislada
             c.raw->build();
             c.timeSec = h.timeSec;
             c.score = h.clean;
             c.m = defaultMarks (*c.raw);
-            fresh[(size_t) t].c.push_back (std::move (c));
+            slot.c.push_back (std::move (c));
         }
     }
-    return fresh;
+    return s;
 }
 
-std::vector<std::pair<double, double>> AudioAnalyzer::chooseWindows (const AudioBuf& song, int count, double windowSec)
+// ------------------------------------------------------------------ orden de los bloques
+std::vector<int> AudioAnalyzer::tileOrder (const AudioBuf& song, const std::vector<Tile>& tiles)
 {
-    const double total = song.seconds();
-    if (total <= windowSec * 1.25)
-        return { { 0.0, total } };
+    std::vector<int> order (tiles.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = (int) i;
+    if (tiles.size() < 2) return order;
 
-    constexpr int order = 10, N = 1 << order, hop = N / 2, bins = N / 2;
-    const std::vector<float> mono = song.mono();                       // downmix solo para el analisis
-    juce::dsp::FFT fft (order);
+    constexpr int fftOrder = 10, N = 1 << fftOrder, hop = N / 2, bins = N / 2;
+    const std::vector<float> mono = song.mono();                       // downmix solo para detectar
+    juce::dsp::FFT fft (fftOrder);
     juce::dsp::WindowingFunction<float> hann ((size_t) N, juce::dsp::WindowingFunction<float>::hann);
     std::vector<float> data ((size_t) (2 * N)), prev ((size_t) bins, 0.0f);
     const double fs = (double) song.sr;
@@ -115,45 +123,21 @@ std::vector<std::pair<double, double>> AudioAnalyzer::chooseWindows (const Audio
         fl.push_back (a);
         fh.push_back (b);
     }
-    if (fl.empty()) return { { 0.0, total } };
+    if (fl.empty()) return order;
     auto mean = [] (const std::vector<float>& v) { double s = 0; for (float x : v) s += x; return (float) (s / (double) v.size()) + 1.0e-9f; };
     const float ml = mean (fl), mh = mean (fh);
-    std::vector<double> sc (fl.size());
-    for (size_t i = 0; i < sc.size(); ++i) sc[i] = std::sqrt ((double) (fl[i] / ml) * (double) (fh[i] / mh));   // grave y agudo a la vez = bombo + caja
 
     const double fps = fs / hop;
-    const int wf = (int) (windowSec * fps), step = std::max (1, (int) fps);
-    std::vector<std::pair<double, double>> out;
-    std::vector<char> used (sc.size(), 0);
-    for (int n = 0; n < count; ++n)
+    std::vector<double> score (tiles.size(), 0.0);
+    for (size_t k = 0; k < tiles.size(); ++k)
     {
-        double best = -1; int bi = -1;
-        for (int s = 0; s + wf <= (int) sc.size(); s += step)
-        {
-            bool isFree = true;
-            for (int i = s; i < s + wf && isFree; i += 8) isFree = ! used[(size_t) i];
-            if (! isFree) continue;
-            double v = 0;
-            for (int i = s; i < s + wf; ++i) v += sc[(size_t) i];
-            if (v > best) { best = v; bi = s; }
-        }
-        if (bi < 0) break;
-        for (int i = bi; i < bi + wf; ++i) used[(size_t) i] = 1;
-        out.push_back ({ (double) bi / fps, windowSec });
+        const size_t a = std::min (fl.size(), (size_t) (tiles[k].own0 * fps)), b = std::min (fl.size(), (size_t) (tiles[k].own1 * fps));
+        double v = 0;
+        for (size_t i = a; i < b; ++i) v += std::sqrt ((double) (fl[i] / ml) * (double) (fh[i] / mh));   // grave y agudo a la vez = bombo + caja
+        score[k] = b > a ? v / (double) (b - a) : 0.0;
     }
-    std::sort (out.begin(), out.end());
-    return out;
-}
-
-static AudioBuf slice (const AudioBuf& song, double t0, double dur)
-{
-    AudioBuf seg;
-    seg.sr = song.sr;
-    const size_t a = std::min (song.l.size(), (size_t) (t0 * song.sr));
-    const size_t n = std::min ((size_t) (dur * song.sr), song.l.size() - a);
-    seg.l.assign (song.l.begin() + (long) a, song.l.begin() + (long) (a + n));
-    seg.r.assign (song.r.begin() + (long) a, song.r.begin() + (long) (a + n));
-    return seg;
+    std::stable_sort (order.begin(), order.end(), [&] (int x, int y) { return score[(size_t) x] > score[(size_t) y]; });
+    return order;
 }
 
 static void juceFftMag (const float* in, int n, float* mag)
@@ -171,44 +155,84 @@ static void juceFftMag (const float* in, int n, float* mag)
 
 void AudioAnalyzer::installFft() { setFftBackend (&juceFftMag); }
 
-std::array<Slot, 3> AudioAnalyzer::fastPass (const AudioBuf& song, double seconds, double startSec)
+// ------------------------------------------------------------------ fase 1: clasica, cancion completa, multihilo
+bool AudioAnalyzer::analyzeClassic (const AudioBuf& song, const std::vector<Tile>& tiles, const std::vector<int>& order,
+                                    HitPool& pool, const Cancel& cancel, const Progress& progress, const OnSnapshot& onSnapshot)
 {
-    std::vector<std::pair<double, double>> wins;
-    if (startSec >= 0.0) wins.push_back ({ std::min (startSec, std::max (0.0, song.seconds() - 1.0)), seconds });
-    else wins = chooseWindows (song, 1, seconds);
-    std::vector<DrumHit> all;
-    for (const auto& w : wins)
+    const int total = (int) tiles.size();
+    if (total == 0 || order.size() != tiles.size()) return false;
+
+    std::atomic<int> done { 0 };
+    std::atomic<bool> abort { false }, failed { false };
+    std::mutex cbMutex;                       // los avisos a la interfaz salen de uno en uno
+    juce::uint32 lastShown = 0;
+
+    const auto doTile = [&] (int idx)
     {
-        const AudioBuf seg = slice (song, w.first, w.second);
-        const AudioBuf stem = separateHPSS (seg, nullptr).perc;
-        auto h = analyzeDrumHits (stem, w.first);
-        for (auto& x : h) all.push_back (std::move (x));
+        const Tile& t = tiles[(size_t) idx];
+        const AudioBuf seg = sliceTile (song, t);
+        const AudioBuf stem = separateHPSS (seg, nullptr).perc;   // solo percusion: no se calcula ningun otro stem
+        pool.setTile (idx, analyzeTile (stem, t), false);
+        const int d = ++done;
+        std::lock_guard<std::mutex> lk (cbMutex);
+        progress ((float) d / (float) total, U8 ("SEPARANDO PERCUSIÓN"));
+        const auto now = juce::Time::getMillisecondCounter();
+        if (d == 1 || d == total || now - lastShown > 150)
+        {
+            lastShown = now;
+            onSnapshot (snapshot (pool));
+        }
+    };
+
+    doTile (order[0]);                        // primer bloque en este hilo: candidatos en pantalla en < 1 s
+    if (cancel()) return false;
+    if (total == 1) return true;
+
+    {
+        const int threads = juce::jlimit (1, 8, juce::SystemStats::getNumCpus() - 1);   // deja un nucleo libre para el DAW
+        juce::ThreadPool tp (threads);
+        for (size_t k = 1; k < order.size(); ++k)
+            tp.addJob ([&, idx = order[k]]
+            {
+                if (abort.load()) return;
+                try { doTile (idx); }
+                catch (...) { failed = true; abort = true; }
+            });
+        while (tp.getNumJobs() > 0)
+        {
+            if (cancel()) { abort = true; break; }
+            juce::Thread::sleep (15);
+        }
+        tp.removeAllJobs (false, 15000);      // espera a los bloques que ya estaban en marcha
     }
-    return pick (all);
+    if (failed.load()) throw std::runtime_error ("fallo la separacion percusiva de un bloque");
+    return ! cancel() && done.load() == total;
 }
 
-bool AudioAnalyzer::refine (const AudioBuf& song, std::array<Slot, 3>& out, const Cancel& cancel, const Progress& progress, juce::String& note)
+// ------------------------------------------------------------------ fase 2: IA (HT-Demucs), un bloque cada vez
+bool AudioAnalyzer::analyzeAi (const AudioBuf& song, const std::vector<Tile>& tiles, const std::vector<int>& order,
+                               HitPool& pool, const Cancel& cancel, const Progress& progress, const OnSnapshot& onSnapshot, juce::String& note)
 {
     if (! AiDrums::runtimeAvailable())
     {
         note = "ONNX Runtime no disponible en este build";
         return false;
     }
-    const auto wins = chooseWindows (song, 3, 8.0);
-    std::vector<DrumHit> all;
-    const bool needsDownload = AiDrums::status() == AiDrums::Status::NoModel;   // la primera separacion baja el modelo (30 % de la barra)
-    for (size_t w = 0; w < wins.size(); ++w)
+    const int total = (int) tiles.size();
+    const bool needsDownload = AiDrums::status() == AiDrums::Status::NoModel;   // la primera separacion baja el modelo
+    int done = 0;
+    for (const int idx : order)
     {
         if (cancel()) return false;
-        const float base = 0.10f + 0.85f * (float) w / (float) wins.size(), span = 0.85f / (float) wins.size();
-        const AudioBuf seg = slice (song, wins[w].first, wins[w].second);
+        const Tile& t = tiles[(size_t) idx];
+        const AudioBuf seg = sliceTile (song, t);
         AudioBuf stem;
         juce::String err;
-        progress (base, juce::String::fromUTF8 ("AISLANDO BATERÍA"));
+        progress ((float) done / (float) total, U8 ("AISLANDO BATERÍA"));
         const bool ok = AiDrums::separate (seg, stem, [&] (float v)
         {
-            const bool dl = needsDownload && w == 0 && v < 0.30f;
-            progress (base + span * v, juce::String::fromUTF8 (dl ? "DESCARGANDO MODELO" : "AISLANDO BATERÍA"));
+            const bool dl = needsDownload && done == 0 && v < 0.30f;
+            progress (((float) done + v) / (float) total, U8 (dl ? "DESCARGANDO MODELO" : "AISLANDO BATERÍA"));
             return ! cancel();
         }, err);
         if (cancel()) return false;
@@ -217,11 +241,11 @@ bool AudioAnalyzer::refine (const AudioBuf& song, std::array<Slot, 3>& out, cons
             note = err;
             return false;
         }
-        auto h = analyzeDrumHits (stem, wins[w].first);
-        for (auto& x : h) all.push_back (std::move (x));
+        pool.setTile (idx, analyzeTile (stem, t), true);   // este bloque pasa a salir de la IA
+        ++done;
+        onSnapshot (snapshot (pool));
     }
-    out = pick (all);
-    return out[0].c.size() + out[1].c.size() + out[2].c.size() > 0;
+    return true;
 }
 
 // ------------------------------------------------------------------ cache
@@ -306,3 +330,4 @@ bool AudioAnalyzer::loadCache (const juce::String& key, std::array<Slot, 3>& out
     out = std::move (tmp);
     return true;
 }
+

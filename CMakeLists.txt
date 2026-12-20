@@ -9,8 +9,10 @@ option(GRAVITY_BUILD_TESTS  "Compilar la prueba del motor" ON)
 # ---- motor (C++ puro, sin JUCE) ----------------------------------------
 add_library(gravity_engine STATIC
     engine/analysis.cpp engine/separate.cpp engine/extract.cpp engine/render.cpp
-    engine/synth.cpp engine/lowend.cpp engine/oneshot.cpp)
+    engine/synth.cpp engine/lowend.cpp engine/oneshot.cpp engine/fulltrack.cpp)
 target_include_directories(gravity_engine PUBLIC engine)
+find_package(Threads REQUIRED)
+target_link_libraries(gravity_engine PUBLIC Threads::Threads)
 if(MSVC)
     target_compile_options(gravity_engine PRIVATE /O2 /fp:precise /W3 /utf-8)
 else()
@@ -20,6 +22,8 @@ endif()
 if(GRAVITY_BUILD_TESTS)
     add_executable(gravity_oneshot_test tests/oneshot_test.cpp)
     target_link_libraries(gravity_oneshot_test PRIVATE gravity_engine)
+    add_executable(gravity_fulltrack_test tests/fulltrack_test.cpp)
+    target_link_libraries(gravity_fulltrack_test PRIVATE gravity_engine)
 endif()
 
 # ---- plugin -------------------------------------------------------------

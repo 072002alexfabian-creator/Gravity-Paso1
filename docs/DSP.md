@@ -1,11 +1,40 @@
+# Análisis de la canción completa
+
+```
+archivo → decode (44.1 kHz estéreo, original intacto)
+        → planTiles   bloques: núcleo 6.6 s + 0.6 s de contexto a cada lado (= 7.8 s, un segmento de HT-Demucs)
+        → tileOrder   los bloques con más bombo+caja a la vez van primero (juce::dsp::FFT orden 10, Hann, mono)
+        → fase clásica   TODOS los bloques, en un juce::ThreadPool (núcleos - 1, máx. 8). El primer bloque se hace en el
+                         hilo del análisis: candidatos en pantalla en < 1 s. Cada bloque listo mejora los candidatos.
+        → fase IA        (solo si hay runtime + modelo) HT-Demucs, solo el stem de batería, un bloque cada vez.
+                         Cada bloque listo reemplaza al clásico en el HitPool; el resto sigue siendo clásico.
+        → caché          resultado completo en disco por hash del archivo + modo (IA sí/no) + versión.
+```
+
+* **Sin recortar la canción**: `planTiles` cubre del segundo 0 al final (un resto < 1.5 s se une al último bloque).
+* **Solape con propiedad**: cada golpe pertenece al bloque cuyo núcleo contiene su inicio (`analyzeTile`). El contexto de 0.6 s
+  permite medir limpieza y cola de los golpes cercanos a una costura con audio real a ambos lados. No se suman stems en las
+  uniones (no hay costura que oír) y ningún golpe se cuenta dos veces.
+* **Resultado independiente del orden y de los hilos**: `HitPool` guarda el resultado por bloque; con 1 o con 2 hilos
+  salen exactamente los mismos golpes (comprobado con `tests/fulltrack_test.cpp`).
+* **Reordenación en vivo**: tras cada bloque se recalculan los 5 mejores de cada tipo de **toda** la canción analizada hasta
+  ese momento. Si el usuario ya eligió o editó un golpe, ese mismo golpe (se reconoce por su segundo en la canción) se
+  mantiene aunque cambie el orden.
+* **Memoria**: de cada tipo solo se conserva el audio de los 16 mejores por capa (clásica / IA); del resto solo los datos.
+* **Cancelar** (clic en la píldora de progreso): se conserva lo ya analizado y la interfaz dice qué % de la canción cubre.
+  Una IA cancelada o fallida **no** cuenta como IA: se descartan sus bloques y vuelven los candidatos clásicos.
+
 # Dónde vive la FFT y el downmix
 
 | Qué | Archivo | Detalle |
 |---|---|---|
 | FFT radix-2 (`dsp::FFT`), ventana Hann, biquads, remuestreo | `engine/dsp.h` | C++17 puro, sin JUCE |
 | Downmix a mono para detección | `AudioBuf::mono()` en `engine/gravity_engine.h` | (L+R)/2. El buffer estéreo original no se modifica |
+| Orden de bloques por actividad percusiva | `Source/AudioAnalyzer.cpp` (`tileOrder`) | `juce::dsp::FFT` orden 10 + Hann sobre el mono |
 | Flujo espectral por bandas (N=1024, salto 256, umbral adaptativo) | `engine/oneshot.cpp` (`fluxBand`, `onsetsOf`) | trabaja sobre el mono |
 | Espectro del golpe (4096 pts) y clasificación kick/snare/clap | `engine/oneshot.cpp` (`spectrumOf`, `typeFit`) | bandas 40-120, 150-260 Hz y >3 kHz |
+| Bloques, golpes propios, `HitPool` | `engine/fulltrack.h/.cpp` | C++17 puro, sin JUCE |
+| Fase clásica multihilo y fase IA | `Source/AudioAnalyzer.cpp` (`analyzeClassic`, `analyzeAi`) | `juce::ThreadPool` |
 | Separación percusiva clásica (HPSS) | `engine/separate.cpp` | usa `dsp::FFT` |
 | Puerta espectral de CLEAN | `engine/render.cpp` (`spectralGate`) | N=1024, salto 256; solo se usa con CLEAN > 0 |
 | Recorte, CLEAN, exportación | `Source/Common.cpp` (`finishShot`) | trabaja sobre el estéreo original |
@@ -15,15 +44,25 @@ Toda la FFT del análisis es `juce::dsp::FFT` (orden 10 para el flujo espectral,
 con ventana Hann y sobre un downmix mono hecho solo para detectar. El estéreo original no se modifica.
 
 - `Source/AudioAnalyzer.cpp` → `AudioAnalyzer::installFft()` instala `juceFftMag` como backend (`setFftBackend`, en `engine/oneshot.h`).
-  Lo llama el constructor del procesador. También elige los tramos con `juce::dsp::FFT` (`chooseWindows`).
+  Lo llama el constructor del procesador. `juceFftMag` usa un objeto `juce::dsp::FFT` por tamaño **y por hilo** (no es reentrante).
 - `engine/oneshot.cpp` pide sus magnitudes a ese backend (`fftMag`). Sin backend instalado (test de Ubuntu, `engine-test`)
   usa la FFT propia de `engine/dsp.h`, con resultados equivalentes. Así `engine/` sigue compilando sin JUCE.
 
 ## Garantía de CLEAN = 0 %
-`finishShot` (Source/Common.cpp) devuelve las muestras originales entre dos cruces por cero: sin filtros, sin ganancia,
-sin fundido de entrada y sin tocar la cola. El fundido de salida solo existe si el usuario mueve su marcador
-(por defecto está en el final del corte). Con CLEAN > 0 los primeros 6-16 ms son del original; nunca hay síntesis.
+`finishShot` (Source/Common.cpp) devuelve las muestras originales entre dos cruces por cero: sin filtros, sin EQ, sin ganancia
+y sin tocar la fase. Lo único que se aplica es un micro-fundido de entrada de 1 ms (coseno alzado) y el fundido de salida hasta
+el marcador final (por defecto, los últimos 12 ms del corte). Con CLEAN > 0 los primeros 6-16 ms son del original;
+nunca hay síntesis.
 
 ## Modo de separación (siempre visible)
-Pie del plugin y rótulo de la onda indican el modo: `IA: ACTIVA (DEMUCS)` solo cuando los candidatos salen de HT-Demucs.
-Si la IA está apagada, falta ONNX Runtime o el modelo, o falla, dice `CLÁSICO` y el motivo.
+Pie del plugin y rótulo de la onda indican el modo real:
+
+| Pie | Significa |
+|---|---|
+| `IA: APAGADA · CLÁSICO` | el usuario apagó la IA |
+| `IA: SIN RUNTIME · CLÁSICO` | este build / equipo no trae ONNX Runtime |
+| `IA: EN COLA · CLÁSICO POR AHORA` | hay IA disponible pero la fase clásica aún no terminó |
+| `IA: AISLANDO…` / `IA: n % AISLADO · RESTO CLÁSICO` | HT-Demucs está procesando bloques; los que no pasaron por ella siguen siendo clásicos |
+| `IA: ACTIVA (DEMUCS)` | **todos** los bloques salen de HT-Demucs |
+| `IA: FALLÓ · CLÁSICO` | la IA falló o se canceló (el motivo va en el pie); se muestran los candidatos clásicos |
+| `IA: FALTA EL MODELO · SE DESCARGA AL USAR` | (sin canción cargada) runtime presente pero sin `.onnx` en disco |
