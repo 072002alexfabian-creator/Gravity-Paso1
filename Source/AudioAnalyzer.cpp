@@ -1,3 +1,4 @@
+#include <chrono>
 #include "AudioAnalyzer.h"
 
 #include <algorithm>
@@ -179,7 +180,7 @@ bool AudioAnalyzer::analyzeClassic (const AudioBuf& song, const std::vector<Tile
         const Tile& t = tiles[(size_t) idx];
         const AudioBuf seg = sliceTile (song, t);
         const AudioBuf stem = separateHPSS (seg, nullptr).perc;   // solo percusion: no se calcula ningun otro stem
-        pool.setTile (idx, analyzeTile (stem, t, &seg), false);
+        pool.setTile (idx, analyzeTileClassic (stem, t, seg), false);   // + kicks rescatados del grave que el HPSS manda al canal armonico
         const int d = ++done;
         std::lock_guard<std::mutex> lk (cbMutex);
         progress ((float) d / (float) total, U8 ("SEPARANDO PERCUSIÓN"));
@@ -217,6 +218,7 @@ bool AudioAnalyzer::analyzeClassic (const AudioBuf& song, const std::vector<Tile
 }
 
 // ------------------------------------------------------------------ fase 2: IA (HT-Demucs local), un bloque cada vez
+static constexpr double kAiBudgetSec = 18.0;   // segundos maximos de IA (tras cargar el modelo) antes de quedarse con lo analizado
 bool AudioAnalyzer::analyzeAi (const AudioBuf& song, const std::vector<Tile>& tiles, const std::vector<int>& order,
                                HitPool& pool, const Cancel& cancel, const Progress& progress, const OnSnapshot& onSnapshot, juce::String& note, int maxTiles, int* tilesDone)
 {
@@ -232,17 +234,20 @@ bool AudioAnalyzer::analyzeAi (const AudioBuf& song, const std::vector<Tile>& ti
     const int total = std::max (1, std::min ((int) tiles.size(), maxTiles));   // solo los bloques con mas percusion (van primero en 'order')
     int done = 0;
     if (tilesDone != nullptr) *tilesDone = 0;
+    const auto aiStart = std::chrono::steady_clock::now();
     for (const int idx : order)
     {
         if (cancel()) return false;
         if (done >= total) break;
+        const double elapsed = std::chrono::duration<double> (std::chrono::steady_clock::now() - aiStart).count();
+        if (done >= 2 && elapsed > kAiBudgetSec) break;   // tope de tiempo real: el analisis no debe hacer esperar, valga la cancion que valga
         if (done >= 3)   // parada temprana: ya hay 5 candidatos limpios de IA de cada tipo -> no hace falta seguir con Demucs
         {
             bool enough = true;
             for (int ty = 0; ty < 3 && enough; ++ty)
             {
                 const auto b = pool.best (ty, 5);
-                enough = b.size() >= 5 && b.back().clean >= 0.62f;
+                enough = b.size() >= 5 && b.back().clean >= 0.55f;
             }
             if (enough) break;
         }

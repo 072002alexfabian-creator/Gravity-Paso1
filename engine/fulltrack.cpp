@@ -139,6 +139,50 @@ static float decayFactor(const AudioBuf& shot, int type) {
     return std::max(0.f, std::min(1.f, (float)((lo - r) / width)));
 }
 
+AudioBuf rescueLowEnd(const AudioBuf& perc, const AudioBuf& mix) {
+    AudioBuf out = perc;
+    const size_t n = std::min(perc.l.size(), mix.l.size());
+    if (n < 8192) return out;
+    const double sr = (double)perc.sr;
+    std::vector<float> lpl(mix.l.begin(), mix.l.begin() + (long)n), lpr(mix.r.begin(), mix.r.begin() + (long)n);
+    const auto bq = dsp::Biquad::design(dsp::Biquad::LowPass, perc.sr, 150.0, 0.0, 0.7071);
+    for (auto* v : {&lpl, &lpr}) { dsp::filterZeroPhase(*v, bq); dsp::filterZeroPhase(*v, bq); }
+    // envolvente de la banda grave en dB (ventana 256 muestras, salto 64)
+    const size_t W = 256, H = 64, nf = (n - W) / H;
+    std::vector<float> db(nf);
+    for (size_t f = 0; f < nf; ++f) {
+        double e = 0;
+        for (size_t i = 0; i < W; ++i) { const double v = 0.5 * (lpl[f * H + i] + lpr[f * H + i]); e += v * v; }
+        db[f] = (float)(10.0 * std::log10(e / W + 1e-12));
+    }
+    const int lag = (int)(0.009 * sr / H);                      // ~9 ms: ancho de una subida de ataque
+    const int nb = (int)(0.011 * sr / H) + 1;                   // vecindario del maximo local
+    std::vector<float> flux(nf, 0.f);
+    for (size_t f = (size_t)lag; f < nf; ++f) flux[f] = std::max(0.f, db[f] - db[f - (size_t)lag]);
+    std::vector<size_t> onsets;
+    for (size_t f = (size_t)nb; f + (size_t)nb < nf; ++f) {
+        if (flux[f] < 5.0f || db[f] < -48.f) continue;           // subida >= 5 dB y que sea una senal real, no silencio
+        bool mx = true;
+        for (int d = -nb; d <= nb && mx; ++d) if (flux[(size_t)((long)f + d)] > flux[f]) mx = false;
+        if (!mx) continue;
+        const size_t pos = f * H;
+        if (!onsets.empty() && pos - onsets.back() < (size_t)(0.080 * sr)) continue;
+        onsets.push_back(pos);
+    }
+    const size_t pre = (size_t)(0.004 * sr), hold = (size_t)(0.060 * sr), fall = (size_t)(0.160 * sr);
+    for (size_t o : onsets) {
+        const size_t a = o > pre ? o - pre : 0, b = std::min(n, o + hold + fall);
+        for (size_t i = a; i < b; ++i) {
+            float g = 1.f;
+            if (i < o) g = 1.f - (float)(o - i) / (float)pre;                                  // subida de 4 ms
+            else if (i > o + hold) g = 1.f - (float)(i - o - hold) / (float)fall;              // cola
+            out.l[i] += g * lpl[i];
+            out.r[i] += g * lpr[i];
+        }
+    }
+    return out;
+}
+
 std::vector<DrumHit> analyzeTile(const AudioBuf& stem, const Tile& tile, const AudioBuf* mix) {
     std::vector<DrumHit> all = analyzeDrumHits(stem, tile.t0);
     std::vector<float> mixLow, stemLow, mixMono, stemMono;
@@ -179,6 +223,27 @@ std::vector<DrumHit> analyzeTile(const AudioBuf& stem, const Tile& tile, const A
         if (h.clean >= (usePurity ? 0.25f : kMinCleanliness)) own.push_back(std::move(h));
     }
     return own;
+}
+
+std::vector<DrumHit> analyzeTileClassic(const AudioBuf& perc, const Tile& tile, const AudioBuf& mix) {
+    std::vector<DrumHit> a = analyzeTile(perc, tile, &mix);
+    std::vector<DrumHit> b = analyzeTile(rescueLowEnd(perc, mix), tile, &mix);
+    for (auto& k : b) {
+        if (k.type != 0) continue;
+        bool skip = false;
+        for (auto& h : a) {
+            const double dt = std::abs(h.timeSec - k.timeSec);
+            if (dt > 0.045) continue;
+            if (h.type == 0) {                      // mismo kick: se queda el mas limpio
+                if (k.clean > h.clean) h = k;
+                skip = true;
+            } else if (h.type == 1 || h.type == 2) skip = true;   // coincide con un snare/clap: no se toca
+            if (skip) break;
+        }
+        if (!skip) a.push_back(std::move(k));
+    }
+    std::sort(a.begin(), a.end(), [](const DrumHit& x, const DrumHit& y) { return x.timeSec < y.timeSec; });
+    return a;
 }
 
 // ------------------------------------------------------------------ tempo

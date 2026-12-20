@@ -37,6 +37,15 @@ AudioBuf sliceTile(const AudioBuf& song, const Tile& tile);
 // casi sola: ahi el golpe aislado es practicamente el sonido original.
 std::vector<DrumHit> analyzeTile(const AudioBuf& stem, const Tile& tile, const AudioBuf* mix = nullptr);
 
+// Rescate de graves para el modo clasico: el HPSS manda al canal armonico el cuerpo tonal del bombo (y el de cualquier 808), asi que en
+// muchas canciones el stem percusivo se queda sin kicks. Devuelve 'perc' + la banda < 150 Hz de la mezcla SOLO alrededor de cada ataque
+// de grave (subida brusca de energia, p. ej. el bombo que corta el bajo): ~60 ms sostenido y cola de ~160 ms. El bajo sostenido entre ataques no entra.
+AudioBuf rescueLowEnd(const AudioBuf& perc, const AudioBuf& mix);
+
+// Modo clasico completo para un bloque: snares y claps salen del stem percusivo tal cual; los kicks, ademas, del stem con el grave rescatado
+// (solo se aceptan los que no coinciden con un snare/clap del stem normal, y si un kick sale en ambos gana el mas limpio).
+std::vector<DrumHit> analyzeTileClassic(const AudioBuf& perc, const Tile& tile, const AudioBuf& mix);
+
 // Fidelidad: el stem de la IA solo decide QUE es bateria; el sonido sale de la mezcla ORIGINAL.
 // Mascara suave por bin (|stem| / |mezcla|, 0..1) aplicada a la mezcla: conserva el grave, el ataque y la fase reales del tema.
 AudioBuf maskFromMix(const AudioBuf& mix, const AudioBuf& stem);

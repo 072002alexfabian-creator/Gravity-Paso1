@@ -55,7 +55,7 @@ int main(int argc, char** argv) {
     auto doTile = [&](const Tile& t) {
         AudioBuf seg = sliceTile(song, t);
         AudioBuf stem = separateHPSS(seg, nullptr).perc;
-        pool.setTile(t.index, analyzeTile(stem, t, &seg), false);
+        pool.setTile(t.index, analyzeTileClassic(stem, t, seg), false);
     };
 
     const auto t0 = Clock::now();
