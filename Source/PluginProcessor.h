@@ -1,111 +1,103 @@
 #pragma once
 
-#include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_audio_processors/juce_audio_processors.h>
 
+#include <array>
 #include <atomic>
 #include <memory>
 
 #include "Common.h"
 
-// Reglas de hilos:
-//  - "Hilo de mensajes": todo lo marcado (UI, estado, render del clip).
-//  - Hilo de audio: processBlock solo toca 'active', 'pending' y la cola 'retireFifo'.
-//    No reserva ni libera memoria: los clips nuevos llegan por un puntero atomico
-//    y los viejos vuelven al hilo de mensajes por una cola sin bloqueos (AbstractFifo).
-class GravityProcessor : public juce::AudioProcessor,
-                         public juce::ChangeBroadcaster
+class GravityProcessor : public juce::AudioProcessor
 {
 public:
-    enum class Marker { Start, Fade, End };
+    enum class Status { Empty, Working, Ready, Error };
+
+    struct View
+    {
+        Status status = Status::Empty;
+        float progress = 0;
+        juce::String text;       // lo que esta haciendo / el error
+        juce::String song;
+        int tab = 0;
+        int cur = 0, count = 0;  // golpe actual y cuantos hay en la pestana
+        int found[3] = { 0, 0, 0 };
+        float clean = 1.0f;
+        bool dark = false;
+        bool aiWanted = true, aiRuntime = false;
+        std::shared_ptr<const gravity::Wave> wave;   // golpe actual (sin marcar) para dibujar
+        gravity::Marks marks;
+        double shotMs = 0;
+    };
 
     GravityProcessor();
     ~GravityProcessor() override;
 
+    // ---- acciones de la interfaz (hilo de mensajes)
+    void loadSong (const juce::File& f);
+    void cancelWork();
+    void setTab (int t);
+    void stepCand (int dir);
+    void setClean (float v);
+    void setMarks (const gravity::Marks& m);
+    void setDark (bool d);
+    void setAiWanted (bool b);
+    void preview (float velocity = 1.0f);
+    juce::File exportCurrent();   // WAV 24 bits / 44.1 kHz listo para arrastrar
+    View getView() const;
+    std::function<void()> onChanged;   // se llama desde cualquier hilo
+
     // ---- AudioProcessor
-    const juce::String getName() const override { return JucePlugin_Name; }
+    const juce::String getName() const override { return "Gravity"; }
+    void prepareToPlay (double sampleRate, int) override;
+    void releaseResources() override {}
+    bool isBusesLayoutSupported (const BusesLayout& l) const override { return l.getMainOutputChannelSet() == juce::AudioChannelSet::stereo() || l.getMainOutputChannelSet() == juce::AudioChannelSet::mono(); }
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
-    bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram (int) override {}
     const juce::String getProgramName (int) override { return {}; }
     void changeProgramName (int, const juce::String&) override {}
-    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
-    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
-    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
-    bool hasEditor() const override { return true; }
-    juce::AudioProcessorEditor* createEditor() override;
-    void getStateInformation (juce::MemoryBlock& destData) override;
-    void setStateInformation (const void* data, int sizeInBytes) override;
-
-    // ---- API del hilo de mensajes
-    void loadFile (const juce::File& file);
-    void finishLoad (std::shared_ptr<gravity::Source> src, int generation, const juce::String& error);
-
-    std::shared_ptr<const gravity::Source> getSource() const { return source; }
-    bool isLoading() const { return loading; }
-    juce::String getError() const { return lastError; }
-
-    int getSlotIndex() const { return activeSlot; }
-    void setActiveSlot (int i);
-    int getHitCount() const;
-    int getHitIndex() const;
-    void stepHit (int delta);
-    gravity::Hit getHit() const;
-    void moveMarker (Marker m, juce::int64 samplePos);
-
-    float getClean() const { return slots[(size_t) activeSlot].clean; }
-    void setClean (float v);
-
-    bool isDark() const { return dark; }
-    void setDark (bool d);
-
-    void preview() { previewFlag.store (true); }
-    int getPlayPos() const { return playPosShown.load (std::memory_order_relaxed); }
-    double getHostRate() const { return hostRate.load(); }
-
-    juce::File exportCurrentHit();
-    void drainRetired();
+    void getStateInformation (juce::MemoryBlock&) override;
+    void setStateInformation (const void*, int) override;
 
 private:
-    class LoadJob;
+    class Worker;
+    friend class Worker;
 
-    void buildDefaultHits();
-    void publishClip();
-    gravity::Hit& currentHit();
+    void publishClip();                 // recorta + limpia el golpe actual y lo deja listo para el audio
+    void notify() { if (onChanged) onChanged(); }
+    static juce::String typeName (int t);
 
-    // --- estado del hilo de mensajes
-    std::shared_ptr<gravity::Source> source;
-    gravity::Slot slots[3];
-    int activeSlot = 0;
-    bool dark = true;
-    bool loading = false;
-    juce::String lastError;
-    juce::String filePath;
-    juce::ValueTree restoreState;
-    int exportCounter = 0;
+    mutable juce::CriticalSection lock;
+    std::array<gravity::Slot, 3> slots;
+    int tab = 0;
+    float clean = 1.0f;
+    bool dark = false, aiWanted = true;
+    Status status = Status::Empty;
+    float progress = 0;
+    juce::String text, songName;
+    gravity::AudioBuf lastOut;          // el golpe terminado (lo que se exporta)
+    std::unique_ptr<Worker> worker;
 
-    juce::ThreadPool pool { 1 };
-    std::atomic<int> loadGen { 0 };
-    std::shared_ptr<std::atomic<bool>> alive { std::make_shared<std::atomic<bool>> (true) };
-
-    // --- puente hacia el hilo de audio
+    // camino del audio sin bloqueos
     std::atomic<gravity::Clip*> pending { nullptr };
-    juce::AbstractFifo retireFifo { 16 };
-    gravity::Clip* retireSlots[16] {};
-    std::atomic<bool> previewFlag { false };
+    gravity::Clip* active = nullptr;    // solo lo toca el hilo de audio
+    static constexpr int kRetire = 16;
+    juce::AbstractFifo retireFifo { kRetire };
+    std::array<gravity::Clip*, kRetire> retired {};
+    std::atomic<bool> trigger { false };
+    std::atomic<float> triggerGain { 1.0f };
     std::atomic<double> hostRate { 44100.0 };
-    std::atomic<int> playPosShown { -1 };
-
-    // --- solo hilo de audio
-    gravity::Clip* active = nullptr;
     int playPos = 0;
+    float playGain = 1.0f;
     bool playing = false;
-    float voiceGain = 1.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GravityProcessor)
 };

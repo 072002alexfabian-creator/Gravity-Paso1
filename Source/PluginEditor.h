@@ -4,77 +4,70 @@
 
 #include "PluginProcessor.h"
 
-// Toda la interfaz vive en una vista de 540 x 280 "unidades de diseno".
-// El editor la escala con una transformacion afin, asi que la ventana es
-// reescalable (proporcion fija) sin que nada se deforme.
-class MainView : public juce::Component,
-                 public juce::FileDragAndDropTarget
-{
-public:
-    static constexpr int kW = 540;
-    static constexpr int kH = 280;
-
-    explicit MainView (GravityProcessor& p);
-
-    void paint (juce::Graphics&) override;
-    void mouseDown (const juce::MouseEvent&) override;
-    void mouseDrag (const juce::MouseEvent&) override;
-    void mouseUp (const juce::MouseEvent&) override;
-    void mouseDoubleClick (const juce::MouseEvent&) override;
-    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
-
-    bool isInterestedInFileDrag (const juce::StringArray& files) override;
-    void filesDropped (const juce::StringArray& files, int x, int y) override;
-    void fileDragEnter (const juce::StringArray&, int, int) override;
-    void fileDragExit (const juce::StringArray&) override;
-
-    void tick();                 // llamado por el temporizador del editor
-    void processorChanged();     // llamado cuando el procesador avisa de cambios
-
-private:
-    enum class Mode { None, Start, Fade, End, Clean, WaveArm, ButtonArm, Play };
-
-    double xToSample (float x) const;
-    float sampleToX (double s) const;
-    void fitToHit();
-    void setCleanFromX (float x);
-    void startExternalDrag();
-    bool hitTestHandle (juce::Point<float> p, GravityProcessor::Marker& which) const;
-    juce::Point<float> handlePos (GravityProcessor::Marker m) const;
-    void paintWave (juce::Graphics& g);
-
-    GravityProcessor& proc;
-    Mode mode = Mode::None;
-    bool dragStarted = false;
-    bool dragOver = false;
-
-    double viewStart = 0.0, viewLen = 1.0;
-    const gravity::Source* lastSource = nullptr;
-    int lastSlot = -1, lastHit = -1;
-    int lastPlay = -1;
-    int loadingPhase = 0;
-
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainView)
-};
-
 class GravityEditor : public juce::AudioProcessorEditor,
-                      public juce::DragAndDropContainer,
-                      private juce::ChangeListener,
+                      public juce::FileDragAndDropTarget,
                       private juce::Timer
 {
 public:
     explicit GravityEditor (GravityProcessor&);
     ~GravityEditor() override;
 
+    void paint (juce::Graphics&) override;
     void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+
+    bool isInterestedInFileDrag (const juce::StringArray&) override;
+    void filesDropped (const juce::StringArray&, int, int) override;
 
 private:
-    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    using Rc = juce::Rectangle<float>;
+    struct Skin
+    {
+        juce::Colour bg, ink, text, well, wave, handle, tabOff, tabOffText, footBg, footText, skinBg, skinFg, track, logoB, dash;
+    };
+    enum class Hit { None, Skin, Tab0, Tab1, Tab2, Prev, Next, Clean, Export, Drop, Well, Start, Fade, End, AiPill };
+
     void timerCallback() override;
+    Skin makeSkin (bool dark) const;
+    juce::Font titleFont (float h) const;
+    juce::Font bodyFont (float h) const;
+    static float textWidth (const juce::Font&, const juce::String&);
+    void pill (juce::Graphics&, Rc, juce::Colour fill, juce::Colour border, float bw, const juce::String&, float fh, juce::Colour tc);
+    void strokedText (juce::Graphics&, const juce::String&, juce::Font, float x, float baseline, juce::Colour fill, juce::Colour stroke, float sw);
+
+    void paintHeader (juce::Graphics&, const Skin&, const GravityProcessor::View&);
+    void paintTabs (juce::Graphics&, const Skin&, const GravityProcessor::View&);
+    void paintWell (juce::Graphics&, const Skin&, const GravityProcessor::View&);
+    void paintControls (juce::Graphics&, const Skin&, const GravityProcessor::View&);
+    void paintFooter (juce::Graphics&, const Skin&, const GravityProcessor::View&);
+
+    static Rc rSkin();
+    static Rc rTab (int i);
+    static Rc rWell();
+    static Rc rPrev();
+    static Rc rNext();
+    static Rc rTrack();
+    static Rc rExport();
+    static Rc rAi();
+    float xOf (juce::int64 sample, const gravity::Wave&) const;
+    juce::int64 sampleAt (float x, const gravity::Wave&) const;
+    Hit hitTest (juce::Point<float> p, const GravityProcessor::View&) const;
+    void chooseFile();
+    void setCleanFromX (float x);
 
     GravityProcessor& proc;
-    MainView view;
-    juce::ComponentBoundsConstrainer constrainer;
+    juce::Typeface::Ptr titleFace, bodyFace;
+    float scale = 1.0f;
+    Hit dragHit = Hit::None;
+    juce::Point<float> downPos;
+    bool exported = false;
+    gravity::Marks dragMarks;
+    std::unique_ptr<juce::FileChooser> chooser;
+    GravityProcessor::View view;
+    bool wasBusy = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GravityEditor)
 };

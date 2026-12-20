@@ -1,133 +1,197 @@
 #include "PluginProcessor.h"
+
+#include "AiDrums.h"
 #include "PluginEditor.h"
+#include "../engine/internal.h"
+#include "../engine/oneshot.h"
 
-#include <algorithm>
-#include <cmath>
-#include <limits>
+using namespace gravity;
 
-using gravity::Hit;
-using gravity::Slot;
-using gravity::Source;
+#define U8(x) juce::String::fromUTF8 (x)
+static const char* kNames[3] = { "Kick", "Snare", "Clap" };
+juce::String GravityProcessor::typeName (int t) { return kNames[juce::jlimit (0, 2, t)]; }
 
-//==============================================================================
-// Decodificacion en un hilo secundario. Nunca toca el estado del procesador:
-// al terminar entrega el resultado al hilo de mensajes con callAsync.
-class GravityProcessor::LoadJob : public juce::ThreadPoolJob
+// ======================================================================= trabajo en segundo plano
+class GravityProcessor::Worker : public juce::Thread
 {
 public:
-    LoadJob (GravityProcessor& o, juce::File f, std::shared_ptr<std::atomic<bool>> aliveToken, int gen)
-        : juce::ThreadPoolJob ("Gravity decode"), owner (o), file (std::move (f)),
-          token (std::move (aliveToken)), generation (gen) {}
+    Worker (GravityProcessor& p, juce::File f, bool ai) : juce::Thread ("Gravity analisis"), proc (p), file (std::move (f)), useAi (ai) {}
+    ~Worker() override { stopThread (30000); }
 
-    JobStatus runJob() override
+    void run() override
     {
-        juce::AudioFormatManager fm;
-        fm.registerBasicFormats();   // WAV, FLAC, MP3 (JUCE_USE_MP3AUDIOFORMAT=1), AIFF, OGG
-
-        std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
-        if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
+        try
         {
-            post (nullptr, "No se pudo leer el archivo (formato no compatible).");
-            return jobHasFinished;
-        }
-
-        const juce::int64 maxIn = (juce::int64) (reader->sampleRate * 720.0);   // tope: 12 minutos
-        const juce::int64 len = std::min<juce::int64> (reader->lengthInSamples, maxIn);
-        if (len > (juce::int64) std::numeric_limits<int>::max() / 2)
-        {
-            post (nullptr, "Archivo demasiado largo.");
-            return jobHasFinished;
-        }
-
-        juce::AudioBuffer<float> raw (2, (int) len);
-        raw.clear();
-        constexpr int chunk = 65536;
-        juce::AudioBuffer<float> tmp (2, chunk);
-        for (juce::int64 pos = 0; pos < len; pos += chunk)
-        {
-            if (shouldExit())
-                return jobHasFinished;
-
-            const int m = (int) std::min<juce::int64> (chunk, len - pos);
-            tmp.clear();
-            reader->read (&tmp, 0, m, pos, true, true);
-            if (reader->numChannels < 2)
-                tmp.copyFrom (1, 0, tmp, 0, 0, m);
-            raw.copyFrom (0, (int) pos, tmp, 0, 0, m);
-            raw.copyFrom (1, (int) pos, tmp, 1, 0, m);
-        }
-
-        auto src = std::make_shared<Source>();
-        src->name = file.getFileNameWithoutExtension();
-
-        if (std::abs (reader->sampleRate - gravity::kRate) < 0.5)
-        {
-            src->audio = std::move (raw);
-        }
-        else
-        {
-            const double ratio = reader->sampleRate / gravity::kRate;
-            const int nOut = std::max (1, (int) ((double) len / ratio));
-            src->audio.setSize (2, nOut);
-            src->audio.clear();
-            for (int ch = 0; ch < 2; ++ch)
+            work();
+            if (threadShouldExit())
             {
-                if (shouldExit())
-                    return jobHasFinished;
-                juce::LagrangeInterpolator li;
-                li.process (ratio, raw.getReadPointer (ch), src->audio.getWritePointer (ch), nOut);
+                const juce::ScopedLock sl (proc.lock);
+                if (proc.status == Status::Working) { proc.status = Status::Empty; proc.text = {}; }
+                proc.notify();
             }
         }
-
-        // picos por bloques para dibujar la onda sin recorrer toda la cancion
-        const int n = src->audio.getNumSamples();
-        const int nb = (n + gravity::kPeakBin - 1) / gravity::kPeakBin;
-        src->pkMin.assign ((size_t) nb, 0.0f);
-        src->pkMax.assign ((size_t) nb, 0.0f);
-        const float* l = src->audio.getReadPointer (0);
-        const float* r = src->audio.getReadPointer (1);
-        for (int b = 0; b < nb; ++b)
-        {
-            float lo = 1.0e9f, hi = -1.0e9f;
-            const int i1 = std::min (n, (b + 1) * gravity::kPeakBin);
-            for (int i = b * gravity::kPeakBin; i < i1; ++i)
-            {
-                const float m = 0.5f * (l[i] + r[i]);
-                lo = std::min (lo, m);
-                hi = std::max (hi, m);
-            }
-            src->pkMin[(size_t) b] = lo;
-            src->pkMax[(size_t) b] = hi;
-        }
-
-        if (shouldExit())
-            return jobHasFinished;
-
-        src->onsets = gravity::detectOnsets (src->audio, 16);
-        post (src, {});
-        return jobHasFinished;
+        catch (const std::exception& e) { fail (juce::String ("Error: ") + e.what()); }
+        catch (...) { fail ("Error inesperado al analizar la cancion."); }
     }
 
 private:
-    void post (std::shared_ptr<Source> src, const juce::String& err)
+    GravityProcessor& proc;
+    juce::File file;
+    bool useAi;
+
+    void set (float prog, const juce::String& txt)
     {
-        auto tok = token;
-        auto* o = &owner;
-        const int g = generation;
-        juce::MessageManager::callAsync ([tok, o, g, src, err]
         {
-            if (tok->load())
-                o->finishLoad (src, g, err);
-        });
+            const juce::ScopedLock sl (proc.lock);
+            proc.progress = prog;
+            proc.text = txt;
+        }
+        proc.notify();
+    }
+    void fail (const juce::String& msg)
+    {
+        {
+            const juce::ScopedLock sl (proc.lock);
+            proc.status = Status::Error;
+            proc.text = msg;
+        }
+        proc.notify();
     }
 
-    GravityProcessor& owner;
-    juce::File file;
-    std::shared_ptr<std::atomic<bool>> token;
-    int generation;
+    bool decode (AudioBuf& song)
+    {
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (file));
+        if (rd == nullptr || rd->lengthInSamples <= 0)
+        {
+            fail ("No pude leer el archivo. Usa WAV, MP3 o FLAC.");
+            return false;
+        }
+        const juce::int64 n = rd->lengthInSamples;
+        juce::AudioBuffer<float> in ((int) std::max<unsigned> (2, rd->numChannels), (int) n);
+        const int chunk = 1 << 18;
+        for (juce::int64 pos = 0; pos < n; pos += chunk)
+        {
+            if (threadShouldExit()) return false;
+            const int c = (int) std::min<juce::int64> (chunk, n - pos);
+            juce::AudioBuffer<float> tmp (in.getNumChannels(), c);
+            rd->read (&tmp, 0, c, pos, true, true);
+            if (rd->numChannels < 2) tmp.copyFrom (1, 0, tmp, 0, 0, c);
+            for (int ch = 0; ch < in.getNumChannels(); ++ch) in.copyFrom (ch, (int) pos, tmp, ch, 0, c);
+            set (0.08f * (float) pos / (float) n, U8 ("LEYENDO CANCIÓN"));
+        }
+        const double sr = rd->sampleRate;
+        song.sr = 44100;
+        if (std::abs (sr - 44100.0) < 1.0)
+        {
+            song.l.assign (in.getReadPointer (0), in.getReadPointer (0) + n);
+            song.r.assign (in.getReadPointer (1), in.getReadPointer (1) + n);
+        }
+        else
+        {
+            const double ratio = sr / 44100.0;
+            const int nOut = (int) std::ceil ((double) n / ratio);
+            song.l.assign ((size_t) nOut, 0.0f);
+            song.r.assign ((size_t) nOut, 0.0f);
+            juce::LagrangeInterpolator a, b;
+            a.process (ratio, in.getReadPointer (0), song.l.data(), nOut);
+            b.process (ratio, in.getReadPointer (1), song.r.data(), nOut);
+        }
+        return true;
+    }
+
+    void work()
+    {
+        {
+            const juce::ScopedLock sl (proc.lock);
+            proc.status = Status::Working;
+            proc.progress = 0;
+            proc.text = U8 ("LEYENDO CANCIÓN");
+            proc.songName = file.getFileNameWithoutExtension();
+            for (auto& s : proc.slots) s = Slot();
+        }
+        proc.notify();
+
+        AudioBuf song;
+        if (! decode (song)) return;
+        if (song.seconds() < 1.0) { fail (U8 ("La canción es demasiado corta.")); return; }
+
+        const auto wins = chooseDrumWindows (song, 3, 8.0);
+        std::vector<DrumHit> all;
+        juce::String aiNote;
+        const bool ai = useAi && AiDrums::runtimeAvailable();
+        if (useAi && ! ai) aiNote = "SIN IA";
+
+        for (size_t w = 0; w < wins.size(); ++w)
+        {
+            if (threadShouldExit()) return;
+            const float base = 0.10f + 0.80f * (float) w / (float) wins.size();
+            const float span = 0.80f / (float) wins.size();
+            AudioBuf seg;
+            seg.sr = song.sr;
+            const size_t a = (size_t) (wins[w].first * song.sr), len = (size_t) (wins[w].second * song.sr);
+            const size_t n = std::min (len, song.l.size() > a ? song.l.size() - a : (size_t) 0);
+            seg.l.assign (song.l.begin() + (long) a, song.l.begin() + (long) (a + n));
+            seg.r.assign (song.r.begin() + (long) a, song.r.begin() + (long) (a + n));
+
+            AudioBuf stem;
+            bool got = false;
+            if (ai)
+            {
+                juce::String err;
+                set (base, U8 ("AISLANDO BATERÍA"));
+                got = AiDrums::separate (seg, stem, [&] (float v)
+                {
+                    set (base + span * v, U8 ("AISLANDO BATERÍA ") + juce::String ((int) std::round ((base + span * v) * 100.0f)) + " %");
+                    return ! threadShouldExit();
+                }, err);
+                if (! got) aiNote = U8 ("IA FALLÓ: ") + err;
+            }
+            if (! got)
+            {
+                set (base, U8 ("AISLANDO PERCUSIÓN"));
+                stem = separateHPSS (seg, nullptr).perc;
+            }
+            auto hits = analyzeDrumHits (stem, wins[w].first);
+            for (auto& h : hits) all.push_back (std::move (h));
+        }
+        if (threadShouldExit()) return;
+
+        std::array<Slot, 3> fresh;
+        for (int t = 0; t < 3; ++t)
+        {
+            int found = 0;
+            const auto best = pickBest (all, (SoundType) t, 5, &found);
+            fresh[(size_t) t].found = found;
+            for (const auto& h : best)
+            {
+                Cand c;
+                c.raw = std::make_shared<Wave>();
+                c.raw->buf = h.shot;
+                c.raw->build();
+                c.timeSec = h.timeSec;
+                c.score = h.clean;
+                c.m = defaultMarks (*c.raw);
+                fresh[(size_t) t].c.push_back (std::move (c));
+            }
+        }
+        const bool empty = fresh[0].c.empty() && fresh[1].c.empty() && fresh[2].c.empty();
+        {
+            const juce::ScopedLock sl (proc.lock);
+            proc.slots = std::move (fresh);
+            if (proc.slots[(size_t) proc.tab].c.empty())
+                for (int t = 0; t < 3; ++t) if (! proc.slots[(size_t) t].c.empty()) { proc.tab = t; break; }
+            proc.status = empty ? Status::Error : Status::Ready;
+            proc.progress = 1;
+            proc.text = empty ? juce::String (U8 ("No encontré golpes limpios de batería en esta canción.")) : aiNote;
+        }
+        proc.publishClip();
+        proc.notify();
+    }
 };
 
-//==============================================================================
+// ======================================================================= procesador
 GravityProcessor::GravityProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true))
 {
@@ -135,438 +199,210 @@ GravityProcessor::GravityProcessor()
 
 GravityProcessor::~GravityProcessor()
 {
-    alive->store (false);
-    pool.removeAllJobs (true, 5000);
+    onChanged = nullptr;
+    worker.reset();
     delete pending.exchange (nullptr);
-    drainRetired();
     delete active;
-    active = nullptr;
-}
-
-bool GravityProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
-{
-    return layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
-}
-
-void GravityProcessor::prepareToPlay (double sampleRate, int)
-{
-    if (sampleRate > 0.0)
-        hostRate.store (sampleRate);
-
-    // se vuelve a renderizar el clip a la nueva frecuencia, en el hilo de mensajes
-    auto tok = alive;
-    auto* self = this;
-    juce::MessageManager::callAsync ([tok, self]
-    {
-        if (tok->load())
-            self->publishClip();
-    });
-}
-
-//==============================================================================
-// Hilo de audio: sin reservas, sin bloqueos, sin liberar memoria.
-void GravityProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
-{
-    juce::ScopedNoDenormals noDenormals;
-    buffer.clear();
-
-    // adoptar un clip nuevo (si hay sitio en la cola de devolucion)
-    if (retireFifo.getFreeSpace() > 0)
-    {
-        if (auto* p = pending.exchange (nullptr))
-        {
-            if (active != nullptr)
-            {
-                int s1, n1, s2, n2;
-                retireFifo.prepareToWrite (1, s1, n1, s2, n2);
-                retireSlots[s1] = active;
-                retireFifo.finishedWrite (1);
-            }
-            active = p;
-            if (playing && playPos >= active->audio.getNumSamples())
-                playing = false;
-        }
-    }
-
-    const int numSamples = buffer.getNumSamples();
-    int cursor = 0;
-
-    auto render = [&] (int from, int to)
-    {
-        if (! playing || active == nullptr || to <= from)
-            return;
-        const auto& a = active->audio;
-        const int avail = a.getNumSamples() - playPos;
-        const int m = std::min (to - from, avail);
-        if (m <= 0)
-        {
-            playing = false;
-            return;
-        }
-        for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
-        {
-            float* out = buffer.getWritePointer (ch) + from;
-            const float* in = a.getReadPointer (std::min (ch, a.getNumChannels() - 1)) + playPos;
-            for (int i = 0; i < m; ++i)
-                out[i] += in[i] * voiceGain;
-        }
-        playPos += m;
-        if (playPos >= a.getNumSamples())
-            playing = false;
-    };
-
-    if (previewFlag.exchange (false))
-    {
-        playPos = 0;
-        playing = active != nullptr;
-        voiceGain = 1.0f;
-    }
-
-    for (const auto metadata : midi)
-    {
-        const auto msg = metadata.getMessage();
-        if (msg.isNoteOn())
-        {
-            const int at = juce::jlimit (0, numSamples, metadata.samplePosition);
-            render (cursor, at);
-            cursor = at;
-            playPos = 0;
-            playing = active != nullptr;
-            voiceGain = msg.getFloatVelocity();
-        }
-    }
-    render (cursor, numSamples);
-
-    playPosShown.store (playing ? playPos : -1, std::memory_order_relaxed);
-}
-
-//==============================================================================
-juce::AudioProcessorEditor* GravityProcessor::createEditor()
-{
-    return new GravityEditor (*this);
-}
-
-void GravityProcessor::drainRetired()
-{
-    const int ready = retireFifo.getNumReady();
-    if (ready <= 0)
-        return;
     int s1, n1, s2, n2;
-    retireFifo.prepareToRead (ready, s1, n1, s2, n2);
-    for (int i = 0; i < n1; ++i)
-        delete retireSlots[s1 + i];
-    for (int i = 0; i < n2; ++i)
-        delete retireSlots[s2 + i];
-    retireFifo.finishedRead (n1 + n2);
+    retireFifo.prepareToRead (retireFifo.getNumReady(), s1, n1, s2, n2);
+    for (int i = 0; i < n1; ++i) delete retired[(size_t) (s1 + i)];
+    for (int i = 0; i < n2; ++i) delete retired[(size_t) (s2 + i)];
 }
 
-void GravityProcessor::publishClip()
-{
-    drainRetired();
-    if (source == nullptr)
-        return;
-    auto& sl = slots[(size_t) activeSlot];
-    if (sl.hits.empty())
-        return;
+juce::AudioProcessorEditor* GravityProcessor::createEditor() { return new GravityEditor (*this); }
 
-    const int idx = juce::jlimit (0, (int) sl.hits.size() - 1, sl.cur);
-    auto* c = new gravity::Clip();
-    c->audio = gravity::renderHit (*source, sl.hits[(size_t) idx], sl.clean, hostRate.load());
-    delete pending.exchange (c);   // si el audio no llego a tomar el anterior, es seguro borrarlo
+void GravityProcessor::prepareToPlay (double sr, int)
+{
+    const double old = hostRate.exchange (sr);
+    if (std::abs (old - sr) > 0.5)
+        publishClip();
 }
 
-//==============================================================================
-void GravityProcessor::loadFile (const juce::File& f)
+void GravityProcessor::loadSong (const juce::File& f)
 {
-    filePath = f.getFullPathName();
-    loading = true;
-    lastError = {};
-    const int gen = ++loadGen;
-    pool.removeAllJobs (true, 3000);
-    pool.addJob (new LoadJob (*this, f, alive, gen), true);
-    sendChangeMessage();
-}
-
-void GravityProcessor::finishLoad (std::shared_ptr<Source> src, int generation, const juce::String& error)
-{
-    if (generation != loadGen.load())
-        return;
-
-    loading = false;
-    if (src == nullptr)
     {
-        lastError = error;
-        sendChangeMessage();
-        return;
+        const juce::ScopedLock sl (lock);
+        if (status == Status::Working) return;
     }
+    worker.reset();
+    bool ai;
+    { const juce::ScopedLock sl (lock); ai = aiWanted; }
+    worker = std::make_unique<Worker> (*this, f, ai);
+    worker->startThread();
+}
 
-    source = std::move (src);
-    lastError = {};
-    buildDefaultHits();
+void GravityProcessor::cancelWork()
+{
+    if (worker != nullptr) worker->signalThreadShouldExit();
+}
 
-    if (restoreState.isValid())
+GravityProcessor::View GravityProcessor::getView() const
+{
+    View v;
+    const juce::ScopedLock sl (lock);
+    v.status = status; v.progress = progress; v.text = text; v.song = songName;
+    v.tab = tab; v.clean = clean; v.dark = dark; v.aiWanted = aiWanted;
+    v.aiRuntime = AiDrums::runtimeAvailable();
+    for (int t = 0; t < 3; ++t) v.found[t] = slots[(size_t) t].found;
+    const auto& s = slots[(size_t) tab];
+    v.count = (int) s.c.size();
+    v.cur = s.cur;
+    if (! s.c.empty())
     {
-        const auto n = source->length();
-        for (int i = 0; i < 3 && i < restoreState.getNumChildren(); ++i)
-        {
-            const auto child = restoreState.getChild (i);
-            Slot& sl = slots[(size_t) i];
-            sl.clean = juce::jlimit (0.0f, 1.0f, (float) (double) child.getProperty ("clean", 1.0));
-
-            std::vector<Hit> hits;
-            const auto tokens = juce::StringArray::fromTokens (child.getProperty ("hits").toString(), ";", "");
-            for (const auto& t : tokens)
-            {
-                const auto v = juce::StringArray::fromTokens (t, ",", "");
-                if (v.size() != 3)
-                    continue;
-                Hit h;
-                h.start = v[0].getLargeIntValue();
-                h.fadeStart = v[1].getLargeIntValue();
-                h.end = v[2].getLargeIntValue();
-                if (h.start >= 0 && h.end <= n && h.end - h.start >= gravity::kMinHitSamples
-                    && h.fadeStart >= h.start && h.fadeStart <= h.end)
-                    hits.push_back (h);
-            }
-            if (! hits.empty())
-            {
-                sl.hits = std::move (hits);
-                sl.cur = juce::jlimit (0, (int) sl.hits.size() - 1, (int) child.getProperty ("cur", 0));
-            }
-        }
-        restoreState = juce::ValueTree();
+        const auto& c = s.c[(size_t) juce::jlimit (0, (int) s.c.size() - 1, s.cur)];
+        v.wave = c.raw;
+        v.marks = c.m;
+        v.shotMs = 1000.0 * (double) (c.m.end - c.m.start) / (double) c.raw->buf.sr;
     }
-
-    publishClip();
-    sendChangeMessage();
+    return v;
 }
 
-void GravityProcessor::buildDefaultHits()
+void GravityProcessor::setTab (int t)
 {
-    const auto& s = *source;
-    const juce::int64 n = s.length();
-    const float* l = s.audio.getReadPointer (0);
-    const float* r = s.audio.getReadPointer (1);
+    { const juce::ScopedLock sl (lock); tab = juce::jlimit (0, 2, t); }
+    publishClip(); preview(); notify();
+}
 
-    float peak = 0.0f;
-    for (juce::int64 i = 0; i < n; ++i)
-        peak = std::max (peak, std::abs (0.5f * (l[i] + r[i])));
-
-    std::vector<Hit> hits;
-    auto finish = [] (Hit& h)
+void GravityProcessor::stepCand (int dir)
+{
     {
-        h.fadeStart = h.start + (juce::int64) (0.4 * (double) (h.end - h.start));
-    };
-
-    if (n <= (juce::int64) (2.0 * gravity::kRate) || s.onsets.empty())
-    {
-        // muestra suelta: del primer sonido audible hasta el final de la cola
-        juce::int64 first = 0, last = n - 1;
-        const float thrStart = peak * 0.01f, thrEnd = peak * 0.003f;
-        for (juce::int64 i = 0; i < n; ++i)
-            if (std::abs (0.5f * (l[i] + r[i])) > thrStart) { first = i; break; }
-        for (juce::int64 i = n - 1; i > first; --i)
-            if (std::abs (0.5f * (l[i] + r[i])) > thrEnd) { last = i; break; }
-
-        Hit h;
-        h.start = gravity::snapToZeroCrossing (s.audio, std::max<juce::int64> (0, first - 88), 200);
-        h.end = std::min<juce::int64> (n, std::max (h.start + gravity::kMinHitSamples, last + 1));
-        if (n > (juce::int64) (2.0 * gravity::kRate))   // cancion sin transitorios claros
-            h.end = std::min<juce::int64> (n, h.start + 11025);
-        finish (h);
-        hits.push_back (h);
+        const juce::ScopedLock sl (lock);
+        auto& s = slots[(size_t) tab];
+        if (s.c.empty()) return;
+        const int n = (int) s.c.size();
+        s.cur = ((s.cur + dir) % n + n) % n;
     }
-    else
-    {
-        for (size_t k = 0; k < s.onsets.size(); ++k)
-        {
-            Hit h;
-            h.start = gravity::snapToZeroCrossing (s.audio, std::max<juce::int64> (0, s.onsets[k] - 110), 200);
-            const juce::int64 nextO = (k + 1 < s.onsets.size()) ? s.onsets[k + 1] : n;
-            h.end = std::min<juce::int64> ({ n, h.start + 11025, nextO - 220 });
-            if (h.end - h.start < 2000)
-                h.end = std::min<juce::int64> (n, h.start + 2000);
-            if (h.end - h.start < gravity::kMinHitSamples)
-                continue;
-            finish (h);
-            hits.push_back (h);
-        }
-        if (hits.empty())
-        {
-            Hit h;
-            h.start = 0;
-            h.end = std::min<juce::int64> (n, 11025);
-            finish (h);
-            hits.push_back (h);
-        }
-    }
-
-    for (auto& sl : slots)
-    {
-        sl.hits = hits;
-        sl.cur = 0;
-    }
-}
-
-//==============================================================================
-Hit& GravityProcessor::currentHit()
-{
-    auto& sl = slots[(size_t) activeSlot];
-    return sl.hits[(size_t) juce::jlimit (0, (int) sl.hits.size() - 1, sl.cur)];
-}
-
-Hit GravityProcessor::getHit() const
-{
-    const auto& sl = slots[(size_t) activeSlot];
-    if (sl.hits.empty())
-        return {};
-    return sl.hits[(size_t) juce::jlimit (0, (int) sl.hits.size() - 1, sl.cur)];
-}
-
-int GravityProcessor::getHitCount() const { return (int) slots[(size_t) activeSlot].hits.size(); }
-int GravityProcessor::getHitIndex() const { return slots[(size_t) activeSlot].cur; }
-
-void GravityProcessor::setActiveSlot (int i)
-{
-    activeSlot = juce::jlimit (0, 2, i);
-    publishClip();
-    sendChangeMessage();
-}
-
-void GravityProcessor::stepHit (int delta)
-{
-    auto& sl = slots[(size_t) activeSlot];
-    if (sl.hits.empty())
-        return;
-    sl.cur = juce::jlimit (0, (int) sl.hits.size() - 1, sl.cur + delta);
-    publishClip();
-    sendChangeMessage();
+    publishClip(); preview(); notify();
 }
 
 void GravityProcessor::setClean (float v)
 {
-    slots[(size_t) activeSlot].clean = juce::jlimit (0.0f, 1.0f, v);
-    publishClip();
-    sendChangeMessage();
+    { const juce::ScopedLock sl (lock); clean = juce::jlimit (0.0f, 1.0f, v); }
+    publishClip(); notify();
 }
 
-void GravityProcessor::setDark (bool d)
+void GravityProcessor::setMarks (const Marks& m)
 {
-    dark = d;
-    sendChangeMessage();
-}
-
-void GravityProcessor::moveMarker (Marker m, juce::int64 pos)
-{
-    if (source == nullptr || slots[(size_t) activeSlot].hits.empty())
-        return;
-
-    Hit& h = currentHit();
-    const juce::int64 n = source->length();
-
-    switch (m)
     {
-        case Marker::Start:
-        {
-            pos = gravity::snapToZeroCrossing (source->audio, pos, 441);
-            pos = juce::jlimit<juce::int64> (0, std::max<juce::int64> (0, h.end - gravity::kMinHitSamples), pos);
-            h.start = pos;
-            h.fadeStart = juce::jlimit (h.start, h.end, h.fadeStart);
-            break;
-        }
-        case Marker::End:
-        {
-            pos = gravity::snapToZeroCrossing (source->audio, pos, 441);
-            const juce::int64 lo = h.start + gravity::kMinHitSamples;
-            const juce::int64 hi = std::max (lo, std::min (n, h.start + gravity::kMaxHitSamples));
-            pos = juce::jlimit (lo, hi, pos);
-            h.end = pos;
-            h.fadeStart = juce::jlimit (h.start, h.end, h.fadeStart);
-            break;
-        }
-        case Marker::Fade:
-            h.fadeStart = juce::jlimit (h.start, h.end, pos);
-            break;
+        const juce::ScopedLock sl (lock);
+        auto& s = slots[(size_t) tab];
+        if (s.c.empty()) return;
+        auto& c = s.c[(size_t) s.cur];
+        const juce::int64 n = c.raw->length();
+        Marks k = m;
+        k.start = juce::jlimit<juce::int64> (0, n - kMinHitSamples, k.start);
+        k.end = juce::jlimit<juce::int64> (k.start + kMinHitSamples, n, k.end);
+        k.fadeStart = juce::jlimit<juce::int64> (k.start, k.end, k.fadeStart);
+        c.m = k;
     }
-
-    publishClip();
-    sendChangeMessage();
+    publishClip(); notify();
 }
 
-//==============================================================================
-juce::File GravityProcessor::exportCurrentHit()
+void GravityProcessor::setDark (bool d) { { const juce::ScopedLock sl (lock); dark = d; } notify(); }
+void GravityProcessor::setAiWanted (bool b) { { const juce::ScopedLock sl (lock); aiWanted = b; } notify(); }
+
+void GravityProcessor::preview (float vel)
 {
-    if (source == nullptr || slots[(size_t) activeSlot].hits.empty())
-        return {};
-
-    auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("Gravity");
-    if (! dir.createDirectory().wasOk())
-        return {};
-
-    // limpieza de exportaciones antiguas (mas de 24 h)
-    const auto limit = juce::Time::getCurrentTime() - juce::RelativeTime::hours (24.0);
-    for (const auto& old : dir.findChildFiles (juce::File::findFiles, false, "*.wav"))
-        if (old.getLastModificationTime() < limit)
-            old.deleteFile();
-
-    static const char* names[3] = { "Kick", "Snare", "Clap" };
-    const Hit h = getHit();
-    const int ms = (int) std::lround ((double) (h.end - h.start) * 1000.0 / gravity::kRate);
-    const auto name = juce::String ("Gravity_") + names[activeSlot] + "_" + juce::String (getHitIndex() + 1)
-                      + "_" + juce::String (ms) + "ms_" + juce::String (++exportCounter) + ".wav";
-    const auto file = dir.getChildFile (name);
-
-    const auto buf = gravity::renderHit (*source, h, slots[(size_t) activeSlot].clean, gravity::kRate);
-    return gravity::writeWav24 (file, buf, gravity::kRate) ? file : juce::File();
+    triggerGain.store (vel);
+    trigger.store (true);
 }
 
-//==============================================================================
+void GravityProcessor::publishClip()
+{
+    const juce::ScopedLock sl (lock);
+
+    // libera lo que el audio ya solto
+    int s1, n1, s2, n2;
+    retireFifo.prepareToRead (retireFifo.getNumReady(), s1, n1, s2, n2);
+    for (int i = 0; i < n1; ++i) delete retired[(size_t) (s1 + i)];
+    for (int i = 0; i < n2; ++i) delete retired[(size_t) (s2 + i)];
+    retireFifo.finishedRead (n1 + n2);
+
+    const auto& s = slots[(size_t) tab];
+    if (s.c.empty()) return;
+    const auto& c = s.c[(size_t) juce::jlimit (0, (int) s.c.size() - 1, s.cur)];
+    lastOut = finishShot (*c.raw, c.m, clean, tab);
+    auto clip = makeClip (lastOut, hostRate.load());
+    delete pending.exchange (clip.release());
+}
+
+void GravityProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer& midi)
+{
+    juce::ScopedNoDenormals nd;
+    buf.clear();
+
+    if (auto* np = pending.exchange (nullptr))
+    {
+        if (active != nullptr)
+        {
+            int s1, n1, s2, n2;
+            retireFifo.prepareToWrite (1, s1, n1, s2, n2);
+            if (n1 > 0) { retired[(size_t) s1] = active; retireFifo.finishedWrite (1); }
+            else delete active;   // cola llena (no deberia pasar): se libera aqui
+        }
+        active = np;
+    }
+    for (const auto m : midi)
+        if (m.getMessage().isNoteOn())
+        {
+            triggerGain.store (m.getMessage().getFloatVelocity());
+            trigger.store (true);
+        }
+    if (trigger.exchange (false) && active != nullptr)
+    {
+        playPos = 0; playing = true; playGain = triggerGain.load();
+    }
+    if (! playing || active == nullptr) return;
+
+    const int n = buf.getNumSamples(), total = active->audio.getNumSamples();
+    const int c = std::min (n, total - playPos);
+    for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+        buf.copyFromWithRamp (ch, 0, active->audio.getReadPointer (std::min (ch, 1)) + playPos, c, playGain, playGain);
+    playPos += c;
+    if (playPos >= total) playing = false;
+}
+
+juce::File GravityProcessor::exportCurrent()
+{
+    AudioBuf out;
+    juce::String name;
+    {
+        const juce::ScopedLock sl (lock);
+        const auto& s = slots[(size_t) tab];
+        if (s.c.empty() || lastOut.size() < 2) return {};
+        out = lastOut;
+        name = typeName (tab) + "_" + juce::String (s.cur + 1).paddedLeft ('0', 2);
+    }
+    auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("Gravity");
+    dir.createDirectory();
+    const auto f = dir.getChildFile (name + ".wav");
+    f.deleteFile();
+    return writeWav24 (f.getFullPathName().toStdString(), out) ? f : juce::File();
+}
+
 void GravityProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
-    juce::ValueTree v ("GRAVITY");
-    v.setProperty ("file", filePath, nullptr);
-    v.setProperty ("slot", activeSlot, nullptr);
-    v.setProperty ("dark", dark, nullptr);
-    for (const auto& sl : slots)
+    juce::ValueTree v ("Gravity");
     {
-        juce::ValueTree c ("SLOT");
-        c.setProperty ("clean", (double) sl.clean, nullptr);
-        c.setProperty ("cur", sl.cur, nullptr);
-        juce::String hs;
-        for (const auto& h : sl.hits)
-            hs << juce::String (h.start) << "," << juce::String (h.fadeStart) << "," << juce::String (h.end) << ";";
-        c.setProperty ("hits", hs, nullptr);
-        v.addChild (c, -1, nullptr);
+        const juce::ScopedLock sl (lock);
+        v.setProperty ("tab", tab, nullptr);
+        v.setProperty ("clean", clean, nullptr);
+        v.setProperty ("dark", dark, nullptr);
+        v.setProperty ("ai", aiWanted, nullptr);
     }
-    if (auto xml = v.createXml())
-        copyXmlToBinary (*xml, dest);
+    juce::MemoryOutputStream mo (dest, false);
+    v.writeToStream (mo);
 }
 
 void GravityProcessor::setStateInformation (const void* data, int size)
 {
-    auto xml = getXmlFromBinary (data, size);
-    if (xml == nullptr)
-        return;
-    auto v = juce::ValueTree::fromXml (*xml);
-    if (! v.hasType ("GRAVITY"))
-        return;
-
-    activeSlot = juce::jlimit (0, 2, (int) v.getProperty ("slot", 0));
-    dark = (bool) v.getProperty ("dark", true);
-    const juce::File f (v.getProperty ("file").toString());
-    if (f.existsAsFile())
-    {
-        restoreState = v;
-        loadFile (f);
-    }
-    else
-    {
-        sendChangeMessage();
-    }
+    const auto v = juce::ValueTree::readFromData (data, (size_t) size);
+    if (! v.isValid()) return;
+    const juce::ScopedLock sl (lock);
+    tab = juce::jlimit (0, 2, (int) v.getProperty ("tab", 0));
+    clean = juce::jlimit (0.0f, 1.0f, (float) (double) v.getProperty ("clean", 1.0));
+    dark = (bool) v.getProperty ("dark", false);
+    aiWanted = (bool) v.getProperty ("ai", true);
 }
 
-//==============================================================================
-juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
-{
-    return new GravityProcessor();
-}
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new GravityProcessor(); }

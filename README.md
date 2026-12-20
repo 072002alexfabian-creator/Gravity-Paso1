@@ -1,18 +1,14 @@
-# GRAVITY - Paso 1 (MVP)
+# Gravity (Paso 2)
 
-Flujo base: archivo -> recorte -> reproduccion -> arrastrar a la DAW. Sin ONNX ni IA.
+Arrastras una canción (WAV, MP3, FLAC) y Gravity:
 
-## Compilar (Windows, VS 2022, CMake 3.22+)
-    cmake -S . -B build
-    cmake --build build --config Release --target Gravity_VST3
-El VST3 queda en `build/Gravity_artefacts/Release/VST3/Gravity.vst3`.
-JUCE 8.0.8 se descarga solo (FetchContent). El workflow de GitHub Actions hace lo mismo.
+1. elige los tramos con más batería,
+2. aísla la batería (HT-Demucs vía ONNX si la IA está activa; si no, separación percusiva clásica),
+3. detecta cada golpe, lo clasifica (kick / snare / clap) y puntúa su limpieza,
+4. deja en cada pestaña los 5 más limpios, con el filtrado, la caída, el fundido y la normalización (-1 dB) de una librería de samples.
 
-## Uso
-- Suelta un WAV, MP3 o FLAC en la ventana (se decodifica en un hilo aparte).
-- Puntos blancos: inicio, inicio del fade-out y fin. Inicio y fin saltan al cruce por cero mas cercano.
-- CLEAN: forma del fade-out (0 % lineal, 100 % exponencial). Micro-fade-in fijo de 1.5 ms.
-- Clic en la onda o en el boton play: audicion. Tambien suena con cualquier nota MIDI.
-- Arrastrar la onda o "ARRASTRAR A FL": escribe un WAV 24 bits / 44.1 kHz en la carpeta temporal y lo arrastra a la DAW.
-- Rueda: zoom. Shift + rueda: desplazar. Doble clic: encuadrar el golpe.
-- Ventana reescalable con proporcion fija (por defecto 540 x 280).
+Botones: GOLPE ◀ ▶ cambia entre los 5, CLEAN limpia más o menos, las manijas de la onda (inicio / fundido / final) recortan,
+y arrastrar la onda o ARRASTRAR A FL suelta un WAV de 24 bits / 44.1 kHz en la Playlist. Cualquier nota MIDI reproduce el golpe.
+
+Compilar: sube el repositorio a GitHub; la acción `build` genera `Gravity-VST3-Windows`.
+IA: la primera vez descarga el modelo (unos 316 MB). Si falta el runtime o el modelo, el pie del plugin dice "IA: NO DISPONIBLE" y se usa el método clásico.

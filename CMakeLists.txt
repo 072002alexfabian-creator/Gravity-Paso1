@@ -1,52 +1,107 @@
 cmake_minimum_required(VERSION 3.22)
-project(Gravity VERSION 0.1.0 LANGUAGES C CXX)
-
+project(Gravity VERSION 0.2.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-include(FetchContent)
-set(GRAVITY_JUCE_TAG "8.0.8" CACHE STRING "Version (tag) de JUCE")
-FetchContent_Declare(juce
-    GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
-    GIT_TAG ${GRAVITY_JUCE_TAG}
-    GIT_SHALLOW TRUE)
-FetchContent_MakeAvailable(juce)
+option(GRAVITY_BUILD_PLUGIN "Compilar el plugin VST3 (necesita JUCE)" ON)
+option(GRAVITY_BUILD_TESTS  "Compilar la prueba del motor" ON)
 
-juce_add_plugin(Gravity
-    COMPANY_NAME "Gravity"
-    PLUGIN_MANUFACTURER_CODE Grvt
-    PLUGIN_CODE Grv2
-    FORMATS VST3 Standalone
-    PRODUCT_NAME "Gravity"
-    IS_SYNTH TRUE
-    NEEDS_MIDI_INPUT TRUE
-    NEEDS_MIDI_OUTPUT FALSE
-    VST3_CATEGORIES Instrument
-    COPY_PLUGIN_AFTER_BUILD FALSE)
-
-target_sources(Gravity PRIVATE
-    Source/Common.h
-    Source/Common.cpp
-    Source/PluginProcessor.h
-    Source/PluginProcessor.cpp
-    Source/PluginEditor.h
-    Source/PluginEditor.cpp)
-
-target_compile_definitions(Gravity PUBLIC
-    JUCE_WEB_BROWSER=0
-    JUCE_USE_CURL=0
-    JUCE_VST3_CAN_REPLACE_VST2=0
-    JUCE_DISPLAY_SPLASH_SCREEN=0
-    JUCE_USE_MP3AUDIOFORMAT=1)
-
-target_link_libraries(Gravity PRIVATE
-    juce::juce_audio_utils
-    juce::juce_audio_formats
-    juce::juce_audio_processors
-    juce::juce_gui_basics
-    juce::juce_recommended_config_flags
-    juce::juce_recommended_warning_flags)
-
+# ---- motor (C++ puro, sin JUCE) ----------------------------------------
+add_library(gravity_engine STATIC
+    engine/analysis.cpp engine/separate.cpp engine/extract.cpp engine/render.cpp
+    engine/synth.cpp engine/lowend.cpp engine/oneshot.cpp)
+target_include_directories(gravity_engine PUBLIC engine)
 if(MSVC)
-    target_compile_options(Gravity PRIVATE /utf-8)
+    target_compile_options(gravity_engine PRIVATE /O2 /fp:precise /W3 /utf-8)
+else()
+    target_compile_options(gravity_engine PRIVATE -O2 -Wall -Wextra)
+endif()
+
+if(GRAVITY_BUILD_TESTS)
+    add_executable(gravity_oneshot_test tests/oneshot_test.cpp)
+    target_link_libraries(gravity_oneshot_test PRIVATE gravity_engine)
+endif()
+
+# ---- plugin -------------------------------------------------------------
+if(GRAVITY_BUILD_PLUGIN)
+    include(FetchContent)
+    set(GRAVITY_JUCE_TAG "8.0.8" CACHE STRING "Version (tag) de JUCE")
+    FetchContent_Declare(juce
+        GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+        GIT_TAG ${GRAVITY_JUCE_TAG}
+        GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(juce)
+
+    juce_add_plugin(Gravity
+        COMPANY_NAME "Gravity"
+        PLUGIN_MANUFACTURER_CODE Grvt
+        PLUGIN_CODE Grv2
+        FORMATS VST3 Standalone
+        PRODUCT_NAME "Gravity"
+        IS_SYNTH TRUE
+        NEEDS_MIDI_INPUT TRUE
+        NEEDS_MIDI_OUTPUT FALSE
+        VST3_CATEGORIES Instrument Synth
+        COPY_PLUGIN_AFTER_BUILD FALSE)
+
+    target_sources(Gravity PRIVATE
+        Source/Common.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/AiDrums.cpp)
+
+    # Fuentes graffiti: assets/fonts/TitanOne.ttf y LilitaOne.ttf (el CI las descarga)
+    set(_fonts ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/TitanOne.ttf ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/LilitaOne.ttf)
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/TitanOne.ttf AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/LilitaOne.ttf)
+        juce_add_binary_data(GravityFonts SOURCES ${_fonts})
+        target_link_libraries(Gravity PRIVATE GravityFonts)
+        target_compile_definitions(Gravity PRIVATE GRAVITY_HAS_FONTS=1)
+    else()
+        message(STATUS "Gravity: sin fuentes en assets/fonts, se usara una tipografia del sistema")
+        target_compile_definitions(Gravity PRIVATE GRAVITY_HAS_FONTS=0)
+    endif()
+
+    # ---- IA: ONNX Runtime (se descarga al configurar; si falla, se compila sin IA y la interfaz lo dice) ----
+    set(GRAVITY_ORT_VER "1.20.1" CACHE STRING "Version de ONNX Runtime")
+    set(_ort_root ${CMAKE_BINARY_DIR}/ort/onnxruntime-win-x64-${GRAVITY_ORT_VER})
+    if(WIN32 AND NOT EXISTS ${_ort_root}/include/onnxruntime_c_api.h)
+        set(_ort_zip ${CMAKE_BINARY_DIR}/ort.zip)
+        file(DOWNLOAD
+            https://github.com/microsoft/onnxruntime/releases/download/v${GRAVITY_ORT_VER}/onnxruntime-win-x64-${GRAVITY_ORT_VER}.zip
+            ${_ort_zip} STATUS _ort_st TIMEOUT 180 TLS_VERIFY ON)
+        list(GET _ort_st 0 _ort_code)
+        if(_ort_code EQUAL 0)
+            file(ARCHIVE_EXTRACT INPUT ${_ort_zip} DESTINATION ${CMAKE_BINARY_DIR}/ort)
+        else()
+            message(WARNING "Gravity: no se pudo descargar ONNX Runtime (${_ort_st}); se compila sin IA")
+        endif()
+    endif()
+    if(WIN32 AND EXISTS ${_ort_root}/include/onnxruntime_c_api.h AND EXISTS ${_ort_root}/lib/onnxruntime.dll)
+        message(STATUS "Gravity: IA activada (ONNX Runtime ${GRAVITY_ORT_VER})")
+        target_include_directories(Gravity PRIVATE ${_ort_root}/include)
+        target_compile_definitions(Gravity PRIVATE GRAVITY_HAS_AI=1)
+        add_custom_command(TARGET Gravity_VST3 POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_ort_root}/lib/onnxruntime.dll $<TARGET_FILE_DIR:Gravity_VST3>)
+        if(EXISTS ${_ort_root}/lib/onnxruntime_providers_shared.dll)
+            add_custom_command(TARGET Gravity_VST3 POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_ort_root}/lib/onnxruntime_providers_shared.dll $<TARGET_FILE_DIR:Gravity_VST3>)
+        endif()
+    else()
+        target_compile_definitions(Gravity PRIVATE GRAVITY_HAS_AI=0)
+    endif()
+
+    target_compile_definitions(Gravity PUBLIC
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_VST3_CAN_REPLACE_VST2=0
+        JUCE_DISPLAY_SPLASH_SCREEN=0
+        JUCE_USE_MP3AUDIOFORMAT=1)
+    target_link_libraries(Gravity PRIVATE
+        gravity_engine
+        juce::juce_audio_utils
+        juce::juce_audio_formats
+        juce::juce_audio_processors
+        juce::juce_gui_basics
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags)
+    if(MSVC)
+        target_compile_options(Gravity PRIVATE /utf-8)
+    endif()
 endif()

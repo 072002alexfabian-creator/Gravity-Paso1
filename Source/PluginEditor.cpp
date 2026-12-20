@@ -1,632 +1,562 @@
 #include "PluginEditor.h"
 
-#include <algorithm>
 #include <cmath>
 
-using Marker = GravityProcessor::Marker;
+#if GRAVITY_HAS_FONTS
+#include <BinaryData.h>
+#endif
+
+using namespace gravity;
+
+#define U8(s) juce::String::fromUTF8 (s)
 
 namespace
 {
-//------------------------------------------------------------------ geometria (unidades de diseno 540 x 280)
-namespace L
-{
-    inline juce::Rectangle<float> logo()      { return { 14.0f, 6.0f, 170.0f, 32.0f }; }
-    inline juce::Rectangle<float> theme()     { return { 494.0f, 10.0f, 32.0f, 26.0f }; }
-    inline juce::Rectangle<float> tab (int i) { return { 14.0f + 86.0f * (float) i, 44.0f, 78.0f, 26.0f }; }
-    inline juce::Rectangle<float> info()      { return { 290.0f, 44.0f, 236.0f, 26.0f }; }
-    inline juce::Rectangle<float> well()      { return { 14.0f, 78.0f, 512.0f, 118.0f }; }
-    inline juce::Rectangle<float> wave()      { return well().reduced (6.0f); }
-    inline juce::Rectangle<float> play()      { return { 14.0f, 206.0f, 34.0f, 34.0f }; }
-    inline juce::Rectangle<float> hitLabel()  { return { 56.0f, 206.0f, 46.0f, 34.0f }; }
-    inline juce::Rectangle<float> prev()      { return { 104.0f, 206.0f, 26.0f, 34.0f }; }
-    inline juce::Rectangle<float> count()     { return { 130.0f, 206.0f, 30.0f, 34.0f }; }
-    inline juce::Rectangle<float> next()      { return { 160.0f, 206.0f, 26.0f, 34.0f }; }
-    inline juce::Rectangle<float> cleanLbl()  { return { 194.0f, 206.0f, 44.0f, 34.0f }; }
-    inline juce::Rectangle<float> slider()    { return { 240.0f, 206.0f, 92.0f, 34.0f }; }
-    inline juce::Rectangle<float> cleanPill() { return { 338.0f, 208.0f, 46.0f, 30.0f }; }
-    inline juce::Rectangle<float> dragBtn()   { return { 392.0f, 206.0f, 134.0f, 34.0f }; }
-    inline juce::Rectangle<float> hint()      { return { 14.0f, 250.0f, 512.0f, 20.0f }; }
-    inline float trackL() { return slider().getX() + 8.0f; }
-    inline float trackR() { return slider().getRight() - 8.0f; }
+constexpr float kW = 560.f, kH = 360.f;
+const juce::Colour kLime (0xFFCCFF00), kInk (0xFF0A0A0A), kPaper (0xFFF1F1EC), kDark (0xFF111214), kSlate (0xFF2A2D32), kTrack (0xFFE4E4DD);
+constexpr float kWy0 = 124.f, kWy1 = 214.f;   // altura de las manijas dentro del pozo
+constexpr float kWx0 = 32.f, kWx1 = 528.f;    // tramo horizontal de la onda
 }
 
-struct Pal { juce::Colour bg, card, text, ink, pink, neon, yellow; };
-
-Pal palette (bool dark)
+// ======================================================================= construccion
+GravityEditor::GravityEditor (GravityProcessor& p) : AudioProcessorEditor (&p), proc (p)
 {
-    if (dark)
-        return { juce::Colour (0xff24164f), juce::Colour (0xff3b2a7d), juce::Colour (0xfffff5d6), juce::Colour (0xff000000),
-                 juce::Colour (0xffff3ea5), juce::Colour (0xff39ff14), juce::Colour (0xffffe600) };
-    return { juce::Colour (0xffffe9a8), juce::Colour (0xffffffff), juce::Colour (0xff1a1a1a), juce::Colour (0xff000000),
-             juce::Colour (0xffff3ea5), juce::Colour (0xff39ff14), juce::Colour (0xffffd400) };
+#if GRAVITY_HAS_FONTS
+    titleFace = juce::Typeface::createSystemTypefaceFor (BinaryData::TitanOne_ttf, BinaryData::TitanOne_ttfSize);
+    bodyFace = juce::Typeface::createSystemTypefaceFor (BinaryData::LilitaOne_ttf, BinaryData::LilitaOne_ttfSize);
+#endif
+    setResizable (true, true);
+    setResizeLimits (400, 257, 1120, 720);
+    getConstrainer()->setFixedAspectRatio ((double) kW / (double) kH);
+    setSize (560, 360);
+    view = proc.getView();
+    startTimerHz (30);
 }
 
-juce::Font bold (float h) { return juce::Font (juce::FontOptions (h, juce::Font::bold)); }
-juce::String U (const char* s) { return juce::String::fromUTF8 (s); }
+GravityEditor::~GravityEditor() { stopTimer(); }
 
-void cartoonBox (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour fill, juce::Colour ink, float radius)
+void GravityEditor::timerCallback()
 {
-    g.setColour (ink);
-    g.fillRoundedRectangle (r.translated (2.5f, 2.5f), radius);
+    const auto v = proc.getView();
+    const bool busy = v.status == GravityProcessor::Status::Working;
+    if (busy || v.status != view.status || v.count != view.count || v.wave != view.wave || v.text != view.text)
+        repaint();
+    view = v;
+}
+
+void GravityEditor::resized() { scale = (float) getWidth() / kW; }
+
+// ======================================================================= utilidades
+juce::Font GravityEditor::titleFont (float h) const
+{
+    if (titleFace != nullptr) return juce::Font (juce::FontOptions (titleFace).withHeight (h));
+    return juce::Font (juce::FontOptions (juce::String ("Arial Black"), h, juce::Font::bold));
+}
+juce::Font GravityEditor::bodyFont (float h) const
+{
+    if (bodyFace != nullptr) return juce::Font (juce::FontOptions (bodyFace).withHeight (h));
+    return juce::Font (juce::FontOptions (juce::String ("Arial Rounded MT Bold"), h, juce::Font::bold));
+}
+float GravityEditor::textWidth (const juce::Font& f, const juce::String& t)
+{
+    juce::GlyphArrangement ga;
+    ga.addLineOfText (f, t, 0.f, 0.f);
+    return ga.getBoundingBox (0, -1, true).getWidth();
+}
+
+void GravityEditor::pill (juce::Graphics& g, Rc r, juce::Colour fill, juce::Colour border, float bw, const juce::String& text, float fh, juce::Colour tc)
+{
+    if (fill.getAlpha() > 0)
+    {
+        g.setColour (fill);
+        g.fillRoundedRectangle (r, r.getHeight() / 2);
+    }
+    if (bw > 0)
+    {
+        g.setColour (border);
+        g.drawRoundedRectangle (r.reduced (bw / 2), r.getHeight() / 2 - bw / 2, bw);
+    }
+    g.setColour (tc);
+    auto f = bodyFont (fh);
+    const float w = textWidth (f, text), avail = r.getWidth() - 2 * bw - 8;
+    if (w > avail && w > 0) f = bodyFont (fh * avail / w);
+    g.setFont (f);
+    g.drawText (text, r.reduced (bw + 2, 0), juce::Justification::centred, false);
+}
+
+void GravityEditor::strokedText (juce::Graphics& g, const juce::String& t, juce::Font f, float x, float baseline, juce::Colour fill, juce::Colour stroke, float sw)
+{
+    juce::GlyphArrangement ga;
+    ga.addLineOfText (f, t, x, baseline);
+    juce::Path p;
+    ga.createPath (p);
+    g.setColour (stroke);
+    g.strokePath (p, juce::PathStrokeType (sw, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     g.setColour (fill);
-    g.fillRoundedRectangle (r, radius);
-    g.setColour (ink);
-    g.drawRoundedRectangle (r.reduced (1.2f), radius, 2.5f);
+    g.fillPath (p);
 }
 
-void outlinedText (juce::Graphics& g, const juce::String& t, juce::Rectangle<float> r, float size,
-                   juce::Colour fill, juce::Colour ink, juce::Justification j)
+GravityEditor::Skin GravityEditor::makeSkin (bool dark) const
 {
-    g.setFont (bold (size));
-    g.setColour (ink);
-    for (int dx = -2; dx <= 2; dx += 2)
-        for (int dy = -2; dy <= 2; dy += 2)
-            if (dx != 0 || dy != 0)
-                g.drawText (t, r.translated ((float) dx, (float) dy), j, false);
-    g.setColour (fill);
-    g.drawText (t, r, j, false);
-}
-
-bool validAudioFile (const juce::String& path)
-{
-    const auto ext = juce::File (path).getFileExtension().toLowerCase();
-    return ext == ".wav" || ext == ".mp3" || ext == ".flac";
-}
-} // namespace
-
-//==============================================================================
-MainView::MainView (GravityProcessor& p) : proc (p)
-{
-    setSize (kW, kH);
-    setOpaque (true);
-}
-
-double MainView::xToSample (float x) const
-{
-    const auto w = L::wave();
-    return viewStart + (double) (x - w.getX()) / (double) w.getWidth() * viewLen;
-}
-
-float MainView::sampleToX (double s) const
-{
-    const auto w = L::wave();
-    return w.getX() + (float) ((s - viewStart) / viewLen * (double) w.getWidth());
-}
-
-void MainView::fitToHit()
-{
-    const auto src = proc.getSource();
-    if (src == nullptr)
-        return;
-    const double n = (double) src->length();
-    const auto h = proc.getHit();
-    const double span = std::max (2000.0, (double) (h.end - h.start));
-    const double pad = span * 0.3;
-    viewStart = std::max (0.0, (double) h.start - pad);
-    viewLen = std::min (n - viewStart, span + 2.0 * pad);
-    viewLen = std::max (viewLen, std::min (n, 2000.0));
-    viewStart = juce::jlimit (0.0, std::max (0.0, n - viewLen), viewStart);
-}
-
-juce::Point<float> MainView::handlePos (Marker m) const
-{
-    const auto w = L::wave();
-    const auto h = proc.getHit();
-    const juce::int64 s = (m == Marker::Start) ? h.start : (m == Marker::Fade ? h.fadeStart : h.end);
-    const float x = juce::jlimit (w.getX(), w.getRight(), sampleToX ((double) s));
-    const float y = (m == Marker::End) ? w.getBottom() - 12.0f : w.getY() + 12.0f;
-    return { x, y };
-}
-
-bool MainView::hitTestHandle (juce::Point<float> p, Marker& which) const
-{
-    const Marker order[3] = { Marker::End, Marker::Fade, Marker::Start };
-    float best = 12.0f;
-    bool found = false;
-    for (auto m : order)
+    Skin s;
+    s.ink = kInk;
+    s.dash = dark ? kPaper : kInk;
+    if (! dark)
     {
-        const float d = p.getDistanceFrom (handlePos (m));
-        if (d < best)
-        {
-            best = d;
-            which = m;
-            found = true;
-        }
+        s.bg = kPaper; s.text = kInk; s.well = kDark; s.wave = kLime; s.handle = kPaper;
+        s.tabOff = kPaper; s.tabOffText = kInk; s.footBg = kDark; s.footText = kPaper;
+        s.skinBg = kDark; s.skinFg = kPaper; s.track = kTrack; s.logoB = kPaper;
     }
-    return found;
+    else
+    {
+        s.bg = kDark; s.text = kPaper; s.well = kPaper; s.wave = kInk; s.handle = kInk;
+        s.tabOff = kSlate; s.tabOffText = kPaper; s.footBg = kPaper; s.footText = kInk;
+        s.skinBg = kPaper; s.skinFg = kInk; s.track = kSlate; s.logoB = kDark;
+    }
+    return s;
 }
 
-//==============================================================================
-void MainView::paintWave (juce::Graphics& g)
+// ======================================================================= geometria (coordenadas de diseno 560x360)
+GravityEditor::Rc GravityEditor::rSkin() { return { 466.f, 14.f, 76.f, 28.f }; }
+GravityEditor::Rc GravityEditor::rTab (int i) { return { 18.f + (float) i * 178.f, 56.f, 168.f, 44.f }; }
+GravityEditor::Rc GravityEditor::rWell() { return { 18.f, 110.f, 524.f, 118.f }; }
+GravityEditor::Rc GravityEditor::rPrev() { return { 66.f, 247.f, 28.f, 28.f }; }
+GravityEditor::Rc GravityEditor::rNext() { return { 144.f, 247.f, 28.f, 28.f }; }
+GravityEditor::Rc GravityEditor::rTrack() { return { 232.f, 255.f, 104.f, 12.f }; }
+GravityEditor::Rc GravityEditor::rExport() { return { 394.f, 240.f, 148.f, 42.f }; }
+GravityEditor::Rc GravityEditor::rAi() { return { 410.f, 332.f, 132.f, 18.f }; }
+
+float GravityEditor::xOf (juce::int64 s, const Wave& w) const
 {
-    const auto pal = palette (proc.isDark());
-    const auto well = L::well();
-    const auto in = L::wave();
-
-    g.setColour (pal.ink);
-    g.fillRoundedRectangle (well.translated (2.5f, 2.5f), 10.0f);
-    g.setColour (juce::Colour (0xff0b0b12));
-    g.fillRoundedRectangle (well, 10.0f);
-    g.setColour (dragOver ? pal.neon : pal.ink);
-    g.drawRoundedRectangle (well.reduced (1.5f), 10.0f, dragOver ? 3.5f : 3.0f);
-
-    const auto src = proc.getSource();
-
-    if (src == nullptr)
-    {
-        juce::Path rect, dashed;
-        rect.addRoundedRectangle (well.reduced (12.0f), 8.0f);
-        const float dashes[2] = { 6.0f, 5.0f };
-        juce::PathStrokeType (1.6f).createDashedStroke (dashed, rect, dashes, 2);
-        g.setColour (pal.neon.withAlpha (0.55f));
-        g.fillPath (dashed);
-
-        juce::String msg;
-        if (proc.isLoading())
-            msg = juce::String ("CARGANDO") + juce::String ("...").substring (0, 1 + loadingPhase / 10);
-        else if (proc.getError().isNotEmpty())
-            msg = proc.getError();
-        else
-            msg = U ("ARRASTRA UN AUDIO AQU\xC3\x8D");
-
-        g.setColour (proc.getError().isNotEmpty() && ! proc.isLoading() ? pal.pink : pal.neon);
-        g.setFont (bold (proc.getError().isNotEmpty() ? 12.0f : 17.0f));
-        g.drawFittedText (msg, well.reduced (20.0f, 30.0f).toNearestInt(), juce::Justification::centred, 2);
-        if (! proc.isLoading() && proc.getError().isEmpty())
-        {
-            g.setColour (pal.neon.withAlpha (0.6f));
-            g.setFont (bold (10.0f));
-            g.drawText (U ("WAV  \xC2\xB7  MP3  \xC2\xB7  FLAC"), well.withTrimmedTop (82.0f), juce::Justification::centredTop, false);
-        }
-        return;
-    }
-
-    const auto n = src->length();
-    const int cols = std::max (1, (int) in.getWidth());
-    std::vector<float> mn ((size_t) cols, 0.0f), mx ((size_t) cols, 0.0f);
-    float pk = 0.02f;
-    const float* l = src->audio.getReadPointer (0);
-    const float* r = src->audio.getReadPointer (1);
-    const int nb = (int) src->pkMin.size();
-
-    for (int c = 0; c < cols; ++c)
-    {
-        const double s0 = viewStart + (double) c * viewLen / (double) cols;
-        const double s1 = viewStart + (double) (c + 1) * viewLen / (double) cols;
-        const juce::int64 i0 = juce::jlimit<juce::int64> (0, n, (juce::int64) std::floor (s0));
-        juce::int64 i1 = juce::jlimit<juce::int64> (0, n, (juce::int64) std::ceil (s1));
-        if (i1 <= i0)
-            i1 = std::min<juce::int64> (n, i0 + 1);
-        if (i0 >= n)
-            continue;
-
-        float lo = 1.0e9f, hi = -1.0e9f;
-        if (i1 - i0 >= (juce::int64) gravity::kPeakBin * 2)
-        {
-            const int b0 = (int) (i0 / gravity::kPeakBin);
-            const int b1 = std::min (nb, (int) (i1 / gravity::kPeakBin) + 1);
-            for (int b = b0; b < b1; ++b)
-            {
-                lo = std::min (lo, src->pkMin[(size_t) b]);
-                hi = std::max (hi, src->pkMax[(size_t) b]);
-            }
-        }
-        else
-        {
-            for (juce::int64 i = i0; i < i1; ++i)
-            {
-                const float m = 0.5f * (l[i] + r[i]);
-                lo = std::min (lo, m);
-                hi = std::max (hi, m);
-            }
-        }
-        if (lo > hi)
-            continue;
-        mn[(size_t) c] = lo;
-        mx[(size_t) c] = hi;
-        pk = std::max ({ pk, std::abs (lo), std::abs (hi) });
-    }
-
-    const float yc = in.getCentreY();
-    const float scale = (in.getHeight() * 0.5f - 20.0f) / pk;
-
-    g.setColour (pal.neon.withAlpha (0.18f));
-    g.fillRect (in.getX(), yc - 0.5f, in.getWidth(), 1.0f);
-
-    for (int pass = 0; pass < 2; ++pass)
-    {
-        g.setColour (pass == 0 ? pal.neon.withAlpha (0.22f) : pal.neon);
-        const float thick = pass == 0 ? 4.4f : 1.9f;
-        for (int c = 0; c < cols; ++c)
-        {
-            const float yTop = yc - mx[(size_t) c] * scale;
-            const float yBot = yc - mn[(size_t) c] * scale;
-            g.fillRect (in.getX() + (float) c - (thick - 1.0f) * 0.5f, yTop - (pass == 0 ? 1.0f : 0.0f),
-                        thick, std::max (thick, yBot - yTop));
-        }
-    }
-
-    // zonas fuera del recorte, atenuadas
-    const auto h = proc.getHit();
-    const float xs = juce::jlimit (in.getX(), in.getRight(), sampleToX ((double) h.start));
-    const float xe = juce::jlimit (in.getX(), in.getRight(), sampleToX ((double) h.end));
-    g.setColour (juce::Colours::black.withAlpha (0.6f));
-    g.fillRect (in.getX(), in.getY(), xs - in.getX(), in.getHeight());
-    g.fillRect (xe, in.getY(), in.getRight() - xe, in.getHeight());
-
-    // lineas y puntos
-    const auto pStart = handlePos (Marker::Start), pFade = handlePos (Marker::Fade), pEnd = handlePos (Marker::End);
-    g.setColour (juce::Colours::white.withAlpha (0.45f));
-    g.drawLine (pStart.x, in.getY() + 4.0f, pStart.x, in.getBottom() - 4.0f, 1.0f);
-    g.drawLine (pEnd.x, in.getY() + 4.0f, pEnd.x, in.getBottom() - 4.0f, 1.0f);
-    g.setColour (juce::Colours::white);
-    g.drawLine (pFade.x, pFade.y, pEnd.x, pEnd.y, 1.8f);
-
-    for (const auto& p : { pStart, pFade, pEnd })
-    {
-        g.setColour (juce::Colours::black);
-        g.fillEllipse (p.x - 6.5f, p.y - 6.5f, 13.0f, 13.0f);
-        g.setColour (juce::Colours::white);
-        g.fillEllipse (p.x - 4.5f, p.y - 4.5f, 9.0f, 9.0f);
-    }
-
-    // cabezal de reproduccion
-    const int pp = proc.getPlayPos();
-    if (pp >= 0)
-    {
-        const double sample = (double) h.start + (double) pp * gravity::kRate / std::max (1.0, proc.getHostRate());
-        const float x = sampleToX (sample);
-        if (x >= in.getX() && x <= in.getRight())
-        {
-            g.setColour (pal.yellow);
-            g.drawLine (x, in.getY() + 2.0f, x, in.getBottom() - 2.0f, 1.6f);
-        }
-    }
-
-    // duracion
-    const int ms = (int) std::lround ((double) (h.end - h.start) * 1000.0 / gravity::kRate);
-    const auto pill = juce::Rectangle<float> (in.getRight() - 66.0f, in.getBottom() - 22.0f, 62.0f, 18.0f);
-    g.setColour (juce::Colours::black.withAlpha (0.85f));
-    g.fillRoundedRectangle (pill, 9.0f);
-    g.setColour (pal.neon);
-    g.setFont (bold (10.5f));
-    g.drawText (juce::String (ms) + " MS", pill, juce::Justification::centred, false);
+    return kWx0 + (kWx1 - kWx0) * (float) s / (float) std::max<juce::int64> (1, w.length());
+}
+juce::int64 GravityEditor::sampleAt (float x, const Wave& w) const
+{
+    const float t = juce::jlimit (0.f, 1.f, (x - kWx0) / (kWx1 - kWx0));
+    return (juce::int64) std::llround ((double) t * (double) w.length());
 }
 
-void MainView::paint (juce::Graphics& g)
+GravityEditor::Hit GravityEditor::hitTest (juce::Point<float> p, const GravityProcessor::View& v) const
 {
-    const bool dark = proc.isDark();
-    const auto pal = palette (dark);
-    g.fillAll (pal.bg);
-
-    // logo
-    outlinedText (g, "GRAVITY", L::logo(), 27.0f, pal.yellow, pal.ink, juce::Justification::centredLeft);
-
-    // interruptor de tema
+    using St = GravityProcessor::Status;
+    if (rSkin().contains (p)) return Hit::Skin;
+    if (rAi().contains (p)) return Hit::AiPill;
+    if (v.status != St::Working && juce::Rectangle<float> (190.f, 12.f, 260.f, 32.f).contains (p) && v.status == St::Ready) return Hit::Drop;
+    for (int i = 0; i < 3; ++i)
+        if (rTab (i).contains (p)) return (Hit) ((int) Hit::Tab0 + i);
+    const bool ready = v.status == St::Ready && v.wave != nullptr;
+    if (ready)
     {
-        const auto r = L::theme();
-        cartoonBox (g, r, pal.card, pal.ink, 7.0f);
-        const auto c = r.getCentre();
-        g.setColour (pal.yellow);
-        g.fillEllipse (c.x - 7.0f, c.y - 7.0f, 14.0f, 14.0f);
-        if (dark)
-        {
-            g.setColour (pal.card);
-            g.fillEllipse (c.x - 3.0f, c.y - 9.0f, 12.0f, 12.0f);
-        }
-        g.setColour (pal.ink);
-        g.drawEllipse (c.x - 7.0f, c.y - 7.0f, 14.0f, 14.0f, 1.6f);
+        if (rPrev().contains (p)) return Hit::Prev;
+        if (rNext().contains (p)) return Hit::Next;
+        if (rTrack().expanded (8.f, 12.f).contains (p)) return Hit::Clean;
+        if (rExport().contains (p)) return Hit::Export;
+        const auto& m = v.marks;
+        const auto& w = *v.wave;
+        const float xs = xOf (m.start, w), xf = xOf (m.fadeStart, w), xe = xOf (m.end, w);
+        if (p.getDistanceFrom ({ xf, kWy0 }) < 11.f) return Hit::Fade;
+        if (p.getDistanceFrom ({ xe, kWy1 }) < 12.f) return Hit::End;
+        if (std::abs (p.x - xs) < 8.f && p.y > kWy0 - 8.f && p.y < kWy1 + 6.f) return Hit::Start;
     }
+    if (rWell().contains (p))
+        return ready ? Hit::Well : Hit::Drop;
+    return Hit::None;
+}
 
-    // pestanas
+// ======================================================================= dibujo
+void GravityEditor::paint (juce::Graphics& g)
+{
+    const auto v = proc.getView();
+    const auto s = makeSkin (v.dark);
+    g.addTransform (juce::AffineTransform::scale (scale));
+
+    const Rc outer (0.f, 0.f, kW, kH);
+    g.setColour (kInk);
+    g.fillRoundedRectangle (outer, 20.f);
+    const Rc inner = outer.reduced (4.f);
+    g.setColour (s.bg);
+    g.fillRoundedRectangle (inner, 16.f);
+
+    g.saveState();
+    juce::Path clip;
+    clip.addRoundedRectangle (inner, 16.f);
+    g.reduceClipRegion (clip);
+    paintFooter (g, s, v);
+    g.restoreState();
+
+    paintHeader (g, s, v);
+    paintTabs (g, s, v);
+    paintWell (g, s, v);
+    paintControls (g, s, v);
+}
+
+void GravityEditor::paintHeader (juce::Graphics& g, const Skin& s, const GravityProcessor::View& v)
+{
+    g.saveState();
+    g.addTransform (juce::AffineTransform::rotation (-0.0524f, 30.f, 36.f));
+    const auto f = titleFont (34.f);
+    const juce::String word = "GRAVITY";
+    float x = 22.f;
+    for (int i = 0; i < word.length(); ++i)
+    {
+        const auto ch = word.substring (i, i + 1);
+        strokedText (g, ch, f, x, 46.f, i % 2 == 0 ? kLime : s.logoB, kInk, 5.f);
+        x += textWidth (f, ch) + 2.f;
+    }
+    g.restoreState();
+
+    if (v.song.isNotEmpty())
+    {
+        g.setColour (s.text.withAlpha (0.75f));
+        g.setFont (bodyFont (12.f));
+        g.drawText (v.song.toUpperCase(), juce::Rectangle<float> (190.f, 14.f, 260.f, 28.f), juce::Justification::centred, true);
+    }
+    pill (g, rSkin(), s.skinBg, kInk, 3.f, v.dark ? "CLARO" : "NEGRO", 12.f, s.skinFg);
+}
+
+void GravityEditor::paintTabs (juce::Graphics& g, const Skin& s, const GravityProcessor::View& v)
+{
     static const char* names[3] = { "KICK", "SNARE", "CLAP" };
     for (int i = 0; i < 3; ++i)
     {
-        const bool on = (i == proc.getSlotIndex());
-        cartoonBox (g, L::tab (i), on ? pal.pink : pal.card, pal.ink, 8.0f);
-        g.setColour (on ? juce::Colours::black : pal.text);
-        g.setFont (bold (13.0f));
-        g.drawText (names[i], L::tab (i), juce::Justification::centred, false);
-    }
-
-    // contador de golpes de la categoria activa
-    if (proc.getSource() != nullptr)
-    {
-        g.setColour (pal.text);
-        g.setFont (bold (11.0f));
-        g.drawText (juce::String (proc.getHitCount()) + (proc.getHitCount() == 1 ? " GOLPE" : " GOLPES")
-                        + " EN " + names[proc.getSlotIndex()],
-                    L::info(), juce::Justification::centredRight, false);
-    }
-
-    paintWave (g);
-
-    // boton de audicion
-    {
-        const auto r = L::play();
-        cartoonBox (g, r, pal.neon, pal.ink, 8.0f);
-        juce::Path tri;
-        const auto c = r.getCentre();
-        tri.addTriangle (c.x - 5.0f, c.y - 8.0f, c.x - 5.0f, c.y + 8.0f, c.x + 8.0f, c.y);
-        g.setColour (pal.ink);
-        g.fillPath (tri);
-    }
-
-    // selector de golpe
-    g.setColour (pal.text);
-    g.setFont (bold (11.0f));
-    g.drawText ("GOLPE", L::hitLabel(), juce::Justification::centredLeft, false);
-    for (int k = 0; k < 2; ++k)
-    {
-        const auto r = k == 0 ? L::prev() : L::next();
-        cartoonBox (g, r, pal.card, pal.ink, 7.0f);
-        const auto c = r.getCentre();
-        juce::Path tri;
-        if (k == 0) tri.addTriangle (c.x + 4.0f, c.y - 6.0f, c.x + 4.0f, c.y + 6.0f, c.x - 5.0f, c.y);
-        else        tri.addTriangle (c.x - 4.0f, c.y - 6.0f, c.x - 4.0f, c.y + 6.0f, c.x + 5.0f, c.y);
-        g.setColour (pal.text);
-        g.fillPath (tri);
-    }
-    g.setColour (pal.text);
-    g.setFont (bold (12.0f));
-    g.drawText (juce::String (proc.getSource() ? proc.getHitIndex() + 1 : 0) + "/" + juce::String (proc.getHitCount()),
-                L::count(), juce::Justification::centred, false);
-
-    // CLEAN
-    g.setColour (pal.text);
-    g.setFont (bold (11.0f));
-    g.drawText ("CLEAN", L::cleanLbl(), juce::Justification::centredLeft, false);
-    {
-        const float tl = L::trackL(), tr = L::trackR(), cy = L::slider().getCentreY();
-        const auto track = juce::Rectangle<float> (tl - 4.0f, cy - 6.0f, tr - tl + 8.0f, 12.0f);
-        const float v = proc.getClean();
-        const float kx = tl + v * (tr - tl);
-        g.setColour (pal.ink);
-        g.fillRoundedRectangle (track, 6.0f);
-        g.setColour (pal.pink);
-        g.fillRoundedRectangle (track.withRight (kx).reduced (1.5f), 4.5f);
-        g.setColour (pal.ink);
-        g.drawRoundedRectangle (track, 6.0f, 2.0f);
-        g.setColour (juce::Colours::white);
-        g.fillEllipse (kx - 8.0f, cy - 8.0f, 16.0f, 16.0f);
-        g.setColour (pal.ink);
-        g.drawEllipse (kx - 8.0f, cy - 8.0f, 16.0f, 16.0f, 2.5f);
-    }
-    cartoonBox (g, L::cleanPill(), pal.card, pal.ink, 8.0f);
-    g.setColour (pal.text);
-    g.setFont (bold (11.0f));
-    g.drawText (juce::String (juce::roundToInt (proc.getClean() * 100.0f)) + " %", L::cleanPill(),
-                juce::Justification::centred, false);
-
-    // ARRASTRAR A FL
-    cartoonBox (g, L::dragBtn(), pal.neon, pal.ink, 9.0f);
-    g.setColour (pal.ink);
-    g.setFont (bold (12.0f));
-    g.drawText ("ARRASTRAR A FL", L::dragBtn(), juce::Justification::centred, false);
-
-    // pista inferior
-    g.setColour (pal.text.withAlpha (0.75f));
-    g.setFont (bold (9.5f));
-    g.drawText (proc.getSource() != nullptr
-                    ? U ("ARRASTRA LA ONDA A LA PLAYLIST  \xC2\xB7  CLIC = AUDICI\xC3\x93N  \xC2\xB7  RUEDA = ZOOM  \xC2\xB7  DOBLE CLIC = ENCUADRAR")
-                    : U ("SUELTA UN WAV, MP3 O FLAC EN LA VENTANA  \xC2\xB7  TAMBI\xC3\x89N SE TOCA POR MIDI"),
-                L::hint(), juce::Justification::centredLeft, false);
-}
-
-//==============================================================================
-void MainView::setCleanFromX (float x)
-{
-    const float v = (x - L::trackL()) / (L::trackR() - L::trackL());
-    proc.setClean (juce::jlimit (0.0f, 1.0f, v));
-}
-
-void MainView::startExternalDrag()
-{
-    const auto f = proc.exportCurrentHit();
-    if (f.existsAsFile())
-        juce::DragAndDropContainer::performExternalDragDropOfFiles (juce::StringArray (f.getFullPathName()), false, this);
-}
-
-void MainView::mouseDown (const juce::MouseEvent& e)
-{
-    const auto p = e.position;
-    mode = Mode::None;
-    dragStarted = false;
-
-    if (L::theme().contains (p))
-    {
-        proc.setDark (! proc.isDark());
-        return;
-    }
-    for (int i = 0; i < 3; ++i)
-        if (L::tab (i).contains (p))
+        const bool has = v.status == GravityProcessor::Status::Ready && v.found[i] > 0;
+        const bool on = v.tab == i && v.status == GravityProcessor::Status::Ready;
+        g.beginTransparencyLayer (has ? 1.0f : 0.4f);
+        Rc r = rTab (i);
+        if (on)
         {
-            proc.setActiveSlot (i);
-            return;
+            r = r.translated (-1.f, -1.f);
+            g.setColour (kInk);
+            g.fillRoundedRectangle (r.translated (3.f, 3.f), 12.f);
         }
-    if (L::play().contains (p))
-    {
-        mode = Mode::Play;
-        proc.preview();
-        return;
-    }
-    if (L::prev().contains (p)) { proc.stepHit (-1); return; }
-    if (L::next().contains (p)) { proc.stepHit (+1); return; }
-    if (L::slider().contains (p))
-    {
-        mode = Mode::Clean;
-        setCleanFromX (p.x);
-        return;
-    }
-    if (L::dragBtn().contains (p))
-    {
-        mode = Mode::ButtonArm;
-        return;
-    }
-    if (L::well().contains (p) && proc.getSource() != nullptr)
-    {
-        Marker m = Marker::Start;
-        if (hitTestHandle (p, m))
-            mode = m == Marker::Start ? Mode::Start : (m == Marker::Fade ? Mode::Fade : Mode::End);
-        else
-            mode = Mode::WaveArm;
+        g.setColour (on ? kLime : s.tabOff);
+        g.fillRoundedRectangle (r, 12.f);
+        g.setColour (kInk);
+        g.drawRoundedRectangle (r.reduced (1.5f), 10.5f, 3.f);
+        g.setColour (on ? kInk : s.tabOffText);
+        g.setFont (bodyFont (18.f));
+        g.drawText (names[i], r.withTrimmedBottom (14.f).withTrimmedTop (3.f), juce::Justification::centred, false);
+        g.setFont (bodyFont (10.f));
+        const juce::String cnt = (v.status == GravityProcessor::Status::Ready) ? juce::String (v.found[i]) + " golpes" : U8 ("— golpes");
+        g.drawText (cnt, r.withTrimmedTop (26.f).withTrimmedBottom (3.f), juce::Justification::centred, false);
+        g.endTransparencyLayer();
     }
 }
 
-void MainView::mouseDrag (const juce::MouseEvent& e)
+void GravityEditor::paintWell (juce::Graphics& g, const Skin& s, const GravityProcessor::View& v)
 {
-    switch (mode)
+    using St = GravityProcessor::Status;
+    const Rc r = rWell();
+    const bool ready = v.status == St::Ready && v.wave != nullptr;
+
+    auto dropZone = [&] (const juce::String& title, const juce::String& sub)
     {
-        case Mode::Start: proc.moveMarker (Marker::Start, (juce::int64) std::llround (xToSample (e.position.x))); break;
-        case Mode::Fade:  proc.moveMarker (Marker::Fade,  (juce::int64) std::llround (xToSample (e.position.x))); break;
-        case Mode::End:   proc.moveMarker (Marker::End,   (juce::int64) std::llround (xToSample (e.position.x))); break;
-        case Mode::Clean: setCleanFromX (e.position.x); break;
-        case Mode::WaveArm:
-        case Mode::ButtonArm:
-            if (! dragStarted && e.getDistanceFromDragStart() > 6)
+        juce::Path rr, dashed;
+        rr.addRoundedRectangle (r.reduced (1.5f), 12.5f);
+        const float dl[2] = { 9.f, 6.f };
+        juce::PathStrokeType (3.f).createDashedStroke (dashed, rr, dl, 2);
+        g.setColour (s.dash);
+        g.fillPath (dashed);
+        const float cx = r.getCentreX();
+        // flecha de descarga
+        juce::Path a;
+        a.startNewSubPath (cx, r.getY() + 16.f); a.lineTo (cx, r.getY() + 38.f);
+        a.startNewSubPath (cx - 8.f, r.getY() + 30.f); a.lineTo (cx, r.getY() + 39.f); a.lineTo (cx + 8.f, r.getY() + 30.f);
+        a.startNewSubPath (cx - 13.f, r.getY() + 45.f); a.lineTo (cx + 13.f, r.getY() + 45.f);
+        g.setColour (s.text);
+        g.strokePath (a, juce::PathStrokeType (3.f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setFont (titleFont (20.f));
+        g.drawText (title, Rc (r.getX(), r.getY() + 52.f, r.getWidth(), 26.f), juce::Justification::centred, false);
+        g.setFont (bodyFont (12.f));
+        g.setColour (s.text.withAlpha (0.8f));
+        g.drawText (sub, Rc (r.getX() + 10.f, r.getY() + 80.f, r.getWidth() - 20.f, 20.f), juce::Justification::centred, true);
+    };
+
+    if (v.status == St::Empty)
+    {
+        dropZone (U8 ("SUELTA UNA CANCIÓN"), U8 ("o haz clic para elegir un archivo · WAV · MP3 · FLAC"));
+        return;
+    }
+    if (v.status == St::Error)
+    {
+        dropZone (U8 ("NO SE PUDO ANALIZAR"), v.text + U8 ("  ·  clic para elegir otro archivo"));
+        return;
+    }
+    if (v.status == St::Ready && v.wave == nullptr)
+    {
+        static const char* nm[3] = { "KICK", "SNARE", "CLAP" };
+        dropZone (U8 ("SIN GOLPES LIMPIOS DE ") + nm[v.tab], U8 ("prueba con otra pestaña o suelta otra canción"));
+        return;
+    }
+
+    g.setColour (s.well);
+    g.fillRoundedRectangle (r, 14.f);
+
+    if (v.status == St::Working)
+    {
+        g.setColour (kLime);
+        g.setFont (titleFont (20.f));
+        g.drawText (v.text.isEmpty() ? U8 ("ANALIZANDO") : v.text, Rc (r.getX(), r.getY() + 22.f, r.getWidth(), 30.f), juce::Justification::centred, true);
+        const Rc bar (r.getCentreX() - 150.f, r.getY() + 62.f, 300.f, 14.f);
+        g.setColour (s.dash == kInk ? kSlate : kTrack);
+        g.fillRoundedRectangle (bar, 7.f);
+        g.setColour (kLime);
+        g.fillRoundedRectangle (bar.withWidth (std::max (14.f, bar.getWidth() * juce::jlimit (0.f, 1.f, v.progress))), 7.f);
+        g.setColour (s.handle);
+        g.drawRoundedRectangle (bar.reduced (1.f), 6.f, 2.f);
+        g.setFont (bodyFont (11.f));
+        g.setColour (s.handle.withAlpha (0.7f));
+        g.drawText (U8 ("clic para cancelar"), Rc (r.getX(), r.getY() + 86.f, r.getWidth(), 18.f), juce::Justification::centred, false);
+    }
+    else
+    {
+        const auto& w = *v.wave;
+        const float mid = (kWy0 + kWy1) * 0.5f, amp = (kWy1 - kWy0) * 0.5f - 2.f;
+        float pk = 1e-6f;
+        for (size_t i = 0; i < w.pkMax.size(); ++i) pk = std::max ({ pk, w.pkMax[i], -w.pkMin[i] });
+        g.setColour (s.handle.withAlpha (0.35f));
+        g.drawLine (kWx0, mid, kWx1, mid, 1.5f);
+
+        juce::Path wave;
+        const int nb = (int) w.pkMax.size();
+        const float step = 4.f;
+        bool first = true;
+        for (float x = kWx0; x <= kWx1; x += step)
+        {
+            const int b0 = juce::jlimit (0, nb - 1, (int) ((x - kWx0) / (kWx1 - kWx0) * (float) nb));
+            const int b1 = juce::jlimit (b0, nb - 1, (int) ((x + step - kWx0) / (kWx1 - kWx0) * (float) nb));
+            float hi = -1e9f, lo = 1e9f;
+            for (int b = b0; b <= b1; ++b) { hi = std::max (hi, w.pkMax[(size_t) b]); lo = std::min (lo, w.pkMin[(size_t) b]); }
+            const float yh = mid - hi / pk * amp, yl = mid - lo / pk * amp;
+            if (first) { wave.startNewSubPath (x, yh); first = false; }
+            else wave.lineTo (x, yh);
+            wave.lineTo (x + step * 0.5f, yl);
+        }
+        g.setColour (s.wave);
+        g.strokePath (wave, juce::PathStrokeType (3.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+        // lo que queda fuera del recorte se atenua
+        const float xs = xOf (v.marks.start, w), xf = xOf (v.marks.fadeStart, w), xe = xOf (v.marks.end, w);
+        g.setColour (s.well.withAlpha (0.72f));
+        if (xs > kWx0) g.fillRect (Rc (kWx0 - 2.f, r.getY() + 3.f, xs - kWx0 + 2.f, r.getHeight() - 6.f));
+        if (xe < kWx1) g.fillRect (Rc (xe, r.getY() + 3.f, kWx1 - xe + 2.f, r.getHeight() - 6.f));
+
+        // manijas: inicio (linea vertical) y fundido (punto arriba, pendiente hasta el final)
+        g.setColour (s.handle);
+        g.drawLine (xs, kWy0, xs, kWy1, 2.f);
+        g.drawLine (xf, kWy0, xe, kWy1, 2.f);
+        for (float hx : { xs, xf })
+        {
+            g.setColour (s.handle);
+            g.fillEllipse (hx - 6.f, kWy0 - 6.f, 12.f, 12.f);
+            g.setColour (kLime);
+            g.drawEllipse (hx - 6.f, kWy0 - 6.f, 12.f, 12.f, 2.f);
+        }
+
+        pill (g, Rc (r.getCentreX() - 118.f, r.getY() + 5.f, 236.f, 18.f), juce::Colours::transparentBlack, s.handle, 2.f, U8 ("ARRASTRA LA ONDA A LA PLAYLIST"), 10.f, s.handle);
+        pill (g, Rc (r.getX() + 8.f, r.getBottom() - 25.f, 176.f, 18.f), kLime, kInk, 2.f, U8 ("LIMPIADO DE ") + juce::String (v.found[v.tab]) + " GOLPES", 10.f, kInk);
+        pill (g, Rc (r.getRight() - 78.f, r.getBottom() - 25.f, 70.f, 18.f), kLime, kInk, 2.f, juce::String ((int) std::round (v.shotMs)) + " ms", 10.f, kInk);
+    }
+    g.setColour (kInk);
+    g.drawRoundedRectangle (r.reduced (1.5f), 12.5f, 3.f);
+}
+
+void GravityEditor::paintControls (juce::Graphics& g, const Skin& s, const GravityProcessor::View& v)
+{
+    const bool ready = v.status == GravityProcessor::Status::Ready && v.wave != nullptr;
+    g.beginTransparencyLayer (ready ? 1.0f : 0.35f);
+    g.setColour (s.text);
+    g.setFont (bodyFont (12.f));
+    g.drawText ("GOLPE", Rc (18.f, 247.f, 46.f, 28.f), juce::Justification::centredLeft, false);
+
+    auto round = [&] (Rc r, bool right)
+    {
+        g.setColour (kLime);
+        g.fillEllipse (r);
+        g.setColour (kInk);
+        g.drawEllipse (r.reduced (1.5f), 3.f);
+        juce::Path c;
+        const float cx = r.getCentreX(), cy = r.getCentreY(), d = right ? 1.f : -1.f;
+        c.startNewSubPath (cx - 2.5f * d, cy - 5.f); c.lineTo (cx + 2.5f * d, cy); c.lineTo (cx - 2.5f * d, cy + 5.f);
+        g.strokePath (c, juce::PathStrokeType (2.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    };
+    round (rPrev(), false);
+    round (rNext(), true);
+    g.setColour (s.text);
+    g.setFont (bodyFont (13.f));
+    g.drawText (ready ? juce::String (v.cur + 1) + " / " + juce::String (v.count) : juce::String (U8 ("– / –")), Rc (96.f, 247.f, 48.f, 28.f), juce::Justification::centred, false);
+
+    g.setFont (bodyFont (12.f));
+    g.drawText ("CLEAN", Rc (184.f, 247.f, 46.f, 28.f), juce::Justification::centredLeft, false);
+    const Rc tr = rTrack();
+    g.setColour (s.track);
+    g.fillRoundedRectangle (tr, 6.f);
+    g.setColour (kLime);
+    g.fillRoundedRectangle (tr.withWidth (std::max (6.f, tr.getWidth() * v.clean)), 6.f);
+    g.setColour (kInk);
+    g.drawRoundedRectangle (tr.reduced (1.5f), 4.5f, 3.f);
+    const float kx = tr.getX() + tr.getWidth() * v.clean;
+    g.setColour (kPaper);
+    g.fillEllipse (kx - 10.f, tr.getCentreY() - 10.f, 20.f, 20.f);
+    g.setColour (kInk);
+    g.drawEllipse (kx - 9.f, tr.getCentreY() - 9.f, 18.f, 18.f, 3.f);
+    pill (g, Rc (344.f, 251.f, 42.f, 20.f), kLime, kInk, 2.f, juce::String ((int) std::round (v.clean * 100.f)) + " %", 11.f, kInk);
+
+    const Rc b = rExport();
+    g.setColour (kInk);
+    g.fillRoundedRectangle (b.translated (3.f, 3.f), 12.f);
+    g.setColour (kLime);
+    g.fillRoundedRectangle (b, 12.f);
+    g.setColour (kInk);
+    g.drawRoundedRectangle (b.reduced (1.5f), 10.5f, 3.f);
+    for (int i = 0; i < 6; ++i)   // agarre de 6 puntos
+        g.fillEllipse (b.getX() + 14.f + (float) (i % 2) * 7.f, b.getCentreY() - 9.f + (float) (i / 2) * 7.f, 3.6f, 3.6f);
+    auto f = bodyFont (14.f);
+    const juce::String t = "ARRASTRAR A FL";
+    const float tw = textWidth (f, t), avail = b.getWidth() - 48.f;
+    if (tw > avail) f = bodyFont (14.f * avail / tw);
+    g.setFont (f);
+    g.drawText (t, Rc (b.getX() + 34.f, b.getY(), avail + 8.f, b.getHeight()), juce::Justification::centredLeft, false);
+    g.endTransparencyLayer();
+}
+
+void GravityEditor::paintFooter (juce::Graphics& g, const Skin& s, const GravityProcessor::View& v)
+{
+    g.setColour (s.footBg);
+    g.fillRect (Rc (4.f, 326.f, kW - 8.f, 30.f));
+    g.setColour (kLime);
+    g.fillRect (Rc (4.f, 326.f, kW - 8.f, 3.f));
+    g.setColour (s.footText);
+    g.setFont (bodyFont (12.f));
+    g.drawText (U8 ("Arrastra el WAV a la Playlist · 24 bits / 44.1 kHz"), Rc (18.f, 329.f, 380.f, 27.f), juce::Justification::centredLeft, false);
+    juce::String t;
+    juce::Colour fill = kLime, tc = kInk;
+    if (! v.aiWanted) { t = "IA: APAGADA"; fill = kSlate; tc = kPaper; }
+    else if (! v.aiRuntime) { t = "IA: NO DISPONIBLE"; fill = kPaper; }
+    else t = "IA: ACTIVADA";
+    pill (g, rAi(), fill, kInk, 2.f, t, 10.f, tc);
+}
+
+// ======================================================================= ratón
+void GravityEditor::chooseFile()
+{
+    chooser = std::make_unique<juce::FileChooser> (U8 ("Elige una canción"), juce::File(), "*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
+    {
+        const auto f = fc.getResult();
+        if (f.existsAsFile()) proc.loadSong (f);
+        repaint();
+    });
+}
+
+void GravityEditor::setCleanFromX (float x)
+{
+    const auto t = rTrack();
+    proc.setClean ((x - t.getX()) / t.getWidth());
+}
+
+bool GravityEditor::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (const auto& f : files)
+        if (juce::File (f).hasFileExtension ("wav;mp3;flac;aif;aiff;ogg")) return true;
+    return false;
+}
+
+void GravityEditor::filesDropped (const juce::StringArray& files, int, int)
+{
+    for (const auto& f : files)
+        if (juce::File (f).hasFileExtension ("wav;mp3;flac;aif;aiff;ogg")) { proc.loadSong (juce::File (f)); break; }
+    repaint();
+}
+
+void GravityEditor::mouseMove (const juce::MouseEvent& e)
+{
+    const auto v = proc.getView();
+    const auto h = hitTest (e.position / scale, v);
+    switch (h)
+    {
+        case Hit::Start: case Hit::Fade: case Hit::End: setMouseCursor (juce::MouseCursor::LeftRightResizeCursor); break;
+        case Hit::Well: case Hit::Export: setMouseCursor (juce::MouseCursor::DraggingHandCursor); break;
+        case Hit::None: setMouseCursor (juce::MouseCursor::NormalCursor); break;
+        default: setMouseCursor (juce::MouseCursor::PointingHandCursor); break;
+    }
+}
+
+void GravityEditor::mouseDown (const juce::MouseEvent& e)
+{
+    const auto v = proc.getView();
+    const auto p = e.position / scale;
+    dragHit = hitTest (p, v);
+    downPos = p;
+    exported = false;
+    dragMarks = v.marks;
+    switch (dragHit)
+    {
+        case Hit::Skin: proc.setDark (! v.dark); break;
+        case Hit::AiPill: proc.setAiWanted (! v.aiWanted); break;
+        case Hit::Tab0: case Hit::Tab1: case Hit::Tab2:
+            if (v.status == GravityProcessor::Status::Ready) proc.setTab ((int) dragHit - (int) Hit::Tab0);
+            break;
+        case Hit::Prev: proc.stepCand (-1); break;
+        case Hit::Next: proc.stepCand (+1); break;
+        case Hit::Clean: setCleanFromX (p.x); break;
+        case Hit::Drop:
+            if (v.status == GravityProcessor::Status::Working) proc.cancelWork();
+            else chooseFile();
+            break;
+        default: break;
+    }
+    if (dragHit == Hit::None && v.status == GravityProcessor::Status::Working && rWell().contains (p)) proc.cancelWork();
+    repaint();
+}
+
+void GravityEditor::mouseDrag (const juce::MouseEvent& e)
+{
+    const auto p = e.position / scale;
+    const auto v = proc.getView();
+    switch (dragHit)
+    {
+        case Hit::Clean: setCleanFromX (p.x); break;
+        case Hit::Start: case Hit::Fade: case Hit::End:
+        {
+            if (v.wave == nullptr) break;
+            auto m = dragMarks;
+            const auto s = sampleAt (p.x, *v.wave);
+            if (dragHit == Hit::Start) { m.start = std::min (s, m.end - kMinHitSamples); m.fadeStart = std::max (m.fadeStart, m.start); }
+            else if (dragHit == Hit::Fade) m.fadeStart = juce::jlimit (m.start, m.end, s);
+            else { m.end = std::max (s, m.start + kMinHitSamples); m.fadeStart = std::min (m.fadeStart, m.end); }
+            dragMarks = m;
+            proc.setMarks (m);
+            break;
+        }
+        case Hit::Well: case Hit::Export:
+            if (! exported && p.getDistanceFrom (downPos) > 6.f)
             {
-                dragStarted = true;
-                startExternalDrag();
+                exported = true;
+                const auto f = proc.exportCurrent();
+                if (f.existsAsFile())
+                    juce::DragAndDropContainer::performExternalDragDropOfFiles (juce::StringArray (f.getFullPathName()), false, this);
             }
             break;
         default: break;
     }
+    repaint();
 }
 
-void MainView::mouseUp (const juce::MouseEvent&)
+void GravityEditor::mouseUp (const juce::MouseEvent&)
 {
-    if (mode == Mode::WaveArm && ! dragStarted)
+    const auto v = proc.getView();
+    if ((dragHit == Hit::Start || dragHit == Hit::End) && v.wave != nullptr)
+    {
+        auto m = dragMarks;   // el inicio y el final caen en un cruce por cero: sin clics
+        m.start = snapZero (v.wave->buf, m.start, 96);
+        m.end = std::max (snapZero (v.wave->buf, m.end, 96), m.start + kMinHitSamples);
+        proc.setMarks (m);
+    }
+    if ((dragHit == Hit::Well || dragHit == Hit::Export) && ! exported)
         proc.preview();
-    mode = Mode::None;
-    dragStarted = false;
-}
-
-void MainView::mouseDoubleClick (const juce::MouseEvent& e)
-{
-    if (L::well().contains (e.position) && proc.getSource() != nullptr)
-    {
-        fitToHit();
-        repaint();
-    }
-}
-
-void MainView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
-{
-    const auto src = proc.getSource();
-    if (src == nullptr || ! L::well().contains (e.position))
-        return;
-
-    const double n = (double) src->length();
-    const double minLen = std::min (n, 2000.0);
-
-    if (e.mods.isShiftDown() || wheel.deltaX != 0.0f)
-    {
-        const double d = wheel.deltaX != 0.0f ? (double) wheel.deltaX : (double) wheel.deltaY;
-        viewStart = juce::jlimit (0.0, std::max (0.0, n - viewLen), viewStart - d * viewLen * 0.25);
-    }
-    else
-    {
-        const double frac = (double) (e.position.x - L::wave().getX()) / (double) L::wave().getWidth();
-        const double anchor = xToSample (e.position.x);
-        const double newLen = juce::jlimit (minLen, n, viewLen * std::exp (-(double) wheel.deltaY * 1.2));
-        viewLen = newLen;
-        viewStart = juce::jlimit (0.0, std::max (0.0, n - viewLen), anchor - frac * newLen);
-    }
-    repaint (L::well().expanded (4.0f).toNearestInt());
-}
-
-//==============================================================================
-bool MainView::isInterestedInFileDrag (const juce::StringArray& files)
-{
-    for (const auto& f : files)
-        if (validAudioFile (f))
-            return true;
-    return false;
-}
-
-void MainView::filesDropped (const juce::StringArray& files, int, int)
-{
-    dragOver = false;
-    for (const auto& f : files)
-        if (validAudioFile (f))
-        {
-            proc.loadFile (juce::File (f));
-            break;
-        }
+    if (dragHit == Hit::Clean || dragHit == Hit::Start || dragHit == Hit::Fade || dragHit == Hit::End)
+        proc.preview();
+    dragHit = Hit::None;
     repaint();
-}
-
-void MainView::fileDragEnter (const juce::StringArray&, int, int) { dragOver = true; repaint(); }
-void MainView::fileDragExit (const juce::StringArray&)             { dragOver = false; repaint(); }
-
-//==============================================================================
-void MainView::processorChanged()
-{
-    const auto* src = proc.getSource().get();
-    if (src != lastSource || proc.getSlotIndex() != lastSlot || proc.getHitIndex() != lastHit)
-    {
-        lastSource = src;
-        lastSlot = proc.getSlotIndex();
-        lastHit = proc.getHitIndex();
-        fitToHit();
-    }
-    repaint();
-}
-
-void MainView::tick()
-{
-    proc.drainRetired();
-
-    const int pp = proc.getPlayPos();
-    if (proc.isLoading())
-    {
-        loadingPhase = (loadingPhase + 1) % 30;
-        repaint (L::well().expanded (4.0f).toNearestInt());
-    }
-    else if (pp >= 0 || lastPlay >= 0)
-    {
-        repaint (L::well().expanded (4.0f).toNearestInt());
-    }
-    lastPlay = pp;
-}
-
-//==============================================================================
-GravityEditor::GravityEditor (GravityProcessor& p)
-    : juce::AudioProcessorEditor (&p), proc (p), view (p)
-{
-    addAndMakeVisible (view);
-
-    constrainer.setFixedAspectRatio ((double) MainView::kW / (double) MainView::kH);
-    constrainer.setSizeLimits (400, 207, 1400, 726);
-    setConstrainer (&constrainer);
-    setResizable (true, true);
-    setSize (MainView::kW, MainView::kH);
-
-    proc.addChangeListener (this);
-    view.processorChanged();
-    startTimerHz (30);
-}
-
-GravityEditor::~GravityEditor()
-{
-    stopTimer();
-    setConstrainer (nullptr);
-    proc.removeChangeListener (this);
-}
-
-void GravityEditor::resized()
-{
-    const float s = (float) getWidth() / (float) MainView::kW;
-    view.setBounds (0, 0, MainView::kW, MainView::kH);
-    view.setTransform (juce::AffineTransform::scale (s));
-}
-
-void GravityEditor::changeListenerCallback (juce::ChangeBroadcaster*)
-{
-    view.processorChanged();
-}
-
-void GravityEditor::timerCallback()
-{
-    view.tick();
 }
