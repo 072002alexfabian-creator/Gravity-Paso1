@@ -19,6 +19,7 @@ public:
     {
         Classic,     // IA apagada por el usuario: separacion percusiva clasica
         NoRuntime,   // la IA esta pedida pero este build / equipo no trae ONNX Runtime: clasica
+        NoModel,     // hay runtime pero falta (o esta incompleto) el modelo .onnx local: clasica; el pie dice cual falta
         AiQueued,    // la IA esta pedida y disponible, pero aun no empezo: se analiza la cancion con la via clasica
         AiRunning,   // la IA esta aislando bloques; los que aun no pasaron por ella siguen siendo clasicos
         AiDone,      // candidatos aislados por HT-Demucs
@@ -34,6 +35,8 @@ public:
         juce::String aiError;
         bool refining = false;   // sigue analizando en segundo plano (ya hay candidatos de lo analizado hasta ahora)
         float coverage = 1.0f;   // parte de la cancion ya analizada (0..1)
+        double bpm = 0;          // pulso detectado (0 = sin pulso claro)
+        juce::String aiInfo;     // que falta para la IA (runtime / modelo), tal cual la ve el usuario
         int aiPct = 0;           // % de la cancion cuyos candidatos salen de la IA
         juce::String text;       // lo que esta haciendo / el error
         juce::String song;
@@ -103,6 +106,8 @@ private:
     bool userTouched = false;           // el usuario ya eligio / edito un golpe: se conserva aunque cambie el orden
     float coverage = 1.0f;
     int aiPct = 0;
+    double bpm = 0;
+    juce::String aiInfoCached;
     Mode mode = Mode::Classic;
     AiDrums::Status aiStatusCached = AiDrums::Status::NotCompiled;
     juce::String aiError;

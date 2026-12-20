@@ -98,6 +98,20 @@ if(GRAVITY_BUILD_PLUGIN)
         target_compile_definitions(Gravity PRIVATE GRAVITY_HAS_AI=0)
     endif()
 
+    # ---- modelo local de IA (HT-Demucs drums, ONNX, MIT) ----
+    # El plugin NUNCA descarga nada al usarse. Si el archivo esta en assets/models al compilar (el CI lo trae en ese momento),
+    # se empaqueta dentro del bundle: Gravity.vst3/Contents/Resources/models. Si no, hay que copiarlo a mano a
+    # %APPDATA%\Gravity\models y el plugin lo dice en el pie mientras tanto.
+    set(_model ${CMAKE_CURRENT_SOURCE_DIR}/assets/models/htdemucs_ft_drums.onnx)
+    if(WIN32 AND EXISTS ${_model})
+        add_custom_command(TARGET Gravity_VST3 POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Gravity_VST3>/../Resources/models"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_model} "$<TARGET_FILE_DIR:Gravity_VST3>/../Resources/models")
+        message(STATUS "Gravity: modelo local incluido en el bundle VST3")
+    else()
+        message(STATUS "Gravity: sin assets/models/htdemucs_ft_drums.onnx; el plugin lo buscara en el disco del usuario")
+    endif()
+
     target_compile_definitions(Gravity PUBLIC
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0

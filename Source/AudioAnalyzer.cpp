@@ -94,11 +94,11 @@ AudioAnalyzer::Snapshot AudioAnalyzer::snapshot (const HitPool& pool)
 }
 
 // ------------------------------------------------------------------ orden de los bloques
-std::vector<int> AudioAnalyzer::tileOrder (const AudioBuf& song, const std::vector<Tile>& tiles)
+std::vector<int> AudioAnalyzer::tileOrder (const AudioBuf& song, const std::vector<Tile>& tiles, TempoInfo* tempo)
 {
     std::vector<int> order (tiles.size());
     for (size_t i = 0; i < order.size(); ++i) order[i] = (int) i;
-    if (tiles.size() < 2) return order;
+    if (tempo != nullptr) *tempo = TempoInfo();
 
     constexpr int fftOrder = 10, N = 1 << fftOrder, hop = N / 2, bins = N / 2;
     const std::vector<float> mono = song.mono();                       // downmix solo para detectar
@@ -128,6 +128,13 @@ std::vector<int> AudioAnalyzer::tileOrder (const AudioBuf& song, const std::vect
     const float ml = mean (fl), mh = mean (fh);
 
     const double fps = fs / hop;
+    if (tempo != nullptr)   // pulso de toda la cancion: grave + agudo normalizados, misma envolvente que ordena los bloques
+    {
+        std::vector<float> env (fl.size());
+        for (size_t i = 0; i < env.size(); ++i) env[i] = fl[i] / ml + fh[i] / mh;
+        *tempo = estimateTempo (env, fps);
+    }
+    if (tiles.size() < 2) return order;
     std::vector<double> score (tiles.size(), 0.0);
     for (size_t k = 0; k < tiles.size(); ++k)
     {
@@ -209,17 +216,20 @@ bool AudioAnalyzer::analyzeClassic (const AudioBuf& song, const std::vector<Tile
     return ! cancel() && done.load() == total;
 }
 
-// ------------------------------------------------------------------ fase 2: IA (HT-Demucs), un bloque cada vez
+// ------------------------------------------------------------------ fase 2: IA (HT-Demucs local), un bloque cada vez
 bool AudioAnalyzer::analyzeAi (const AudioBuf& song, const std::vector<Tile>& tiles, const std::vector<int>& order,
                                HitPool& pool, const Cancel& cancel, const Progress& progress, const OnSnapshot& onSnapshot, juce::String& note)
 {
-    if (! AiDrums::runtimeAvailable())
+    // 100 % local: si falta el runtime o el modelo, 'note' dice exactamente que archivo falta. Nunca se descarga nada.
+    progress (0.0f, U8 ("CARGANDO MODELO"));
+    juce::String err;
+    auto sep = AiDrums::Separator::open (err);   // el modelo se carga una sola vez para toda la cancion
+    if (sep == nullptr)
     {
-        note = "ONNX Runtime no disponible en este build";
+        note = err;
         return false;
     }
     const int total = (int) tiles.size();
-    const bool needsDownload = AiDrums::status() == AiDrums::Status::NoModel;   // la primera separacion baja el modelo
     int done = 0;
     for (const int idx : order)
     {
@@ -227,12 +237,10 @@ bool AudioAnalyzer::analyzeAi (const AudioBuf& song, const std::vector<Tile>& ti
         const Tile& t = tiles[(size_t) idx];
         const AudioBuf seg = sliceTile (song, t);
         AudioBuf stem;
-        juce::String err;
         progress ((float) done / (float) total, U8 ("AISLANDO BATERÍA"));
-        const bool ok = AiDrums::separate (seg, stem, [&] (float v)
+        const bool ok = sep->separate (seg, stem, [&] (float v)
         {
-            const bool dl = needsDownload && done == 0 && v < 0.30f;
-            progress (((float) done + v) / (float) total, U8 (dl ? "DESCARGANDO MODELO" : "AISLANDO BATERÍA"));
+            progress (((float) done + v) / (float) total, U8 ("AISLANDO BATERÍA"));
             return ! cancel();
         }, err);
         if (cancel()) return false;
@@ -274,13 +282,14 @@ juce::String AudioAnalyzer::cacheKey (const juce::File& f, bool ai)
     return juce::String::toHexString ((juce::int64) h) + "_" + juce::String (f.getSize()) + "_ai" + juce::String (ai ? 1 : 0) + "_v" + juce::String (kCacheVersion);
 }
 
-void AudioAnalyzer::saveCache (const juce::String& key, const std::array<Slot, 3>& slots)
+void AudioAnalyzer::saveCache (const juce::String& key, const std::array<Slot, 3>& slots, double bpm)
 {
     const auto f = cacheDir().getChildFile (key + ".gcache");
     f.deleteFile();
     juce::FileOutputStream os (f);
     if (! os.openedOk()) return;
-    os.writeInt (0x47524131);
+    os.writeInt (0x47524132);   // GRA2: igual que GRA1 + el pulso (BPM) de la cancion
+    os.writeDouble (bpm);
     for (const auto& s : slots)
     {
         os.writeInt (s.found);
@@ -297,12 +306,13 @@ void AudioAnalyzer::saveCache (const juce::String& key, const std::array<Slot, 3
     }
 }
 
-bool AudioAnalyzer::loadCache (const juce::String& key, std::array<Slot, 3>& out)
+bool AudioAnalyzer::loadCache (const juce::String& key, std::array<Slot, 3>& out, double* bpm)
 {
     const auto f = cacheDir().getChildFile (key + ".gcache");
     if (! f.existsAsFile()) return false;
     juce::FileInputStream is (f);
-    if (! is.openedOk() || is.readInt() != 0x47524131) return false;
+    if (! is.openedOk() || is.readInt() != 0x47524132) return false;
+    const double savedBpm = is.readDouble();
     std::array<Slot, 3> tmp;
     for (auto& s : tmp)
     {
@@ -328,6 +338,7 @@ bool AudioAnalyzer::loadCache (const juce::String& key, std::array<Slot, 3>& out
         }
     }
     out = std::move (tmp);
+    if (bpm != nullptr) *bpm = savedBpm;
     return true;
 }
 

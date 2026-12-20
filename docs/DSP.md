@@ -2,12 +2,14 @@
 
 ```
 archivo → decode (44.1 kHz estéreo, original intacto)
+        → tempo       BPM de toda la canción (flujo grave+agudo con juce::dsp::FFT, autocorrelación en rejilla de corcheas)
         → planTiles   bloques: núcleo 6.6 s + 0.6 s de contexto a cada lado (= 7.8 s, un segmento de HT-Demucs)
         → tileOrder   los bloques con más bombo+caja a la vez van primero (juce::dsp::FFT orden 10, Hann, mono)
         → fase clásica   TODOS los bloques, en un juce::ThreadPool (núcleos - 1, máx. 8). El primer bloque se hace en el
                          hilo del análisis: candidatos en pantalla en < 1 s. Cada bloque listo mejora los candidatos.
-        → fase IA        (solo si hay runtime + modelo) HT-Demucs, solo el stem de batería, un bloque cada vez.
-                         Cada bloque listo reemplaza al clásico en el HitPool; el resto sigue siendo clásico.
+        → fase IA        (solo si hay runtime + modelo LOCALES) HT-Demucs, solo el stem de batería, un bloque cada vez.
+                         La sesión del modelo se abre UNA vez por canción (AiDrums::Separator). Un bloque de 7.8 s = una
+                         sola pasada. Cada bloque listo reemplaza al clásico en el HitPool; el resto sigue siendo clásico.
         → caché          resultado completo en disco por hash del archivo + modo (IA sí/no) + versión.
 ```
 
@@ -21,6 +23,10 @@ archivo → decode (44.1 kHz estéreo, original intacto)
   ese momento. Si el usuario ya eligió o editó un golpe, ese mismo golpe (se reconoce por su segundo en la canción) se
   mantiene aunque cambie el orden.
 * **Memoria**: de cada tipo solo se conserva el audio de los 16 mejores por capa (clásica / IA); del resto solo los datos.
+* **Sin descargas al usar**: `AiDrums` no contiene ningún código de red. Busca `htdemucs_ft_drums.onnx` en
+  `<bundle>\Contents\Resources\models`, `<plugin>\models`, la carpeta del plugin, `%APPDATA%\Gravity\models` y
+  `%ProgramData%\Gravity\Models`. Un archivo de menos de 250 MB se trata como incompleto.
+* **BPM**: informativo (pie del plugin). Hay ambigüedad de octava (un tema a 150 puede salir como 75).
 * **Cancelar** (clic en la píldora de progreso): se conserva lo ya analizado y la interfaz dice qué % de la canción cubre.
   Una IA cancelada o fallida **no** cuenta como IA: se descartan sus bloques y vuelven los candidatos clásicos.
 
@@ -60,9 +66,9 @@ Pie del plugin y rótulo de la onda indican el modo real:
 | Pie | Significa |
 |---|---|
 | `IA: APAGADA · CLÁSICO` | el usuario apagó la IA |
-| `IA: SIN RUNTIME · CLÁSICO` | este build / equipo no trae ONNX Runtime |
+| `IA: SIN RUNTIME · CLÁSICO` | este build / equipo no trae ONNX Runtime (el pie dice qué falta) |
+| `IA: FALTA EL MODELO · CLÁSICO` | hay runtime pero falta o está incompleto `htdemucs_ft_drums.onnx` (el pie dice dónde ponerlo) |
 | `IA: EN COLA · CLÁSICO POR AHORA` | hay IA disponible pero la fase clásica aún no terminó |
 | `IA: AISLANDO…` / `IA: n % AISLADO · RESTO CLÁSICO` | HT-Demucs está procesando bloques; los que no pasaron por ella siguen siendo clásicos |
 | `IA: ACTIVA (DEMUCS)` | **todos** los bloques salen de HT-Demucs |
 | `IA: FALLÓ · CLÁSICO` | la IA falló o se canceló (el motivo va en el pie); se muestran los candidatos clásicos |
-| `IA: FALTA EL MODELO · SE DESCARGA AL USAR` | (sin canción cargada) runtime presente pero sin `.onnx` en disco |

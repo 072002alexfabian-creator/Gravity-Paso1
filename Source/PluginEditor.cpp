@@ -448,6 +448,7 @@ void GravityEditor::paintFooter (juce::Graphics& g, const Skin& s, const Gravity
     {
         case M::Classic:   t = U8 ("IA: APAGADA · CLÁSICO"); fill = kSlate; tc = kPaper; break;
         case M::NoRuntime: t = U8 ("IA: SIN RUNTIME · CLÁSICO"); fill = kPaper; break;
+        case M::NoModel:   t = U8 ("IA: FALTA EL MODELO · CLÁSICO"); fill = kPaper; break;
         case M::AiQueued:  t = U8 ("IA: EN COLA · CLÁSICO POR AHORA"); fill = kPaper; break;
         case M::AiRunning: t = v.aiPct > 0 ? U8 ("IA: ") + juce::String (v.aiPct) + U8 (" % AISLADO · RESTO CLÁSICO") : U8 ("IA: AISLANDO… (CLÁSICO POR AHORA)"); fill = kPaper; break;
         case M::AiDone:    t = U8 ("IA: ACTIVA (DEMUCS)"); break;
@@ -458,25 +459,31 @@ void GravityEditor::paintFooter (juce::Graphics& g, const Skin& s, const Gravity
         if (! v.aiWanted) { t = U8 ("IA: APAGADA · CLÁSICO"); fill = kSlate; tc = kPaper; }
         else if (v.aiStatus == AiDrums::Status::NotCompiled || v.aiStatus == AiDrums::Status::NoRuntime) { t = U8 ("IA: SIN RUNTIME · CLÁSICO"); fill = kPaper; tc = kInk; }
         else if (v.aiStatus == AiDrums::Status::Ready) { t = U8 ("IA: LISTA (DEMUCS)"); fill = kLime; tc = kInk; }
-        else { t = U8 ("IA: FALTA EL MODELO · SE DESCARGA AL USAR"); fill = kPaper; tc = kInk; }
+        else { t = U8 ("IA: FALTA EL MODELO · CLÁSICO"); fill = kPaper; tc = kInk; }
     }
     if (empty)
     {
         g.setColour (s.footText);
         g.setFont (bodyFont (12.f));
-        g.drawText (U8 ("Arrastra una canción para empezar"), Rc (18.f, 329.f, 270.f, 27.f), juce::Justification::centredLeft, true);
+        const bool aiMissing = v.aiWanted && v.aiStatus != AiDrums::Status::Ready && v.aiInfo.isNotEmpty();
+        g.drawText (aiMissing ? v.aiInfo : U8 ("Arrastra una canción para empezar"), Rc (18.f, 329.f, 270.f, 27.f), juce::Justification::centredLeft, true);
     }
-    else if (v.mode == M::AiFailed && v.aiError.isNotEmpty())   // el motivo, en el pie, para no ocultarlo
+    else if ((v.mode == M::AiFailed || v.mode == M::NoModel || v.mode == M::NoRuntime) && v.aiError.isNotEmpty())   // el motivo (y el archivo que falta), en el pie, para no ocultarlo
     {
         g.setColour (s.footText);
         g.setFont (bodyFont (11.f));
-        g.drawText (v.aiError.substring (0, 60), Rc (18.f, 329.f, 270.f, 27.f), juce::Justification::centredLeft, true);
+        g.drawText (v.aiError.substring (0, 80), Rc (18.f, 329.f, 270.f, 27.f), juce::Justification::centredLeft, true);
     }
     else
     {
         g.setColour (s.footText);
-        g.setFont (bodyFont (12.f));
-        g.drawText (U8 ("Arrastra el WAV a la Playlist · 24 bits / 44.1 kHz"), Rc (18.f, 329.f, 270.f, 27.f), juce::Justification::centredLeft, true);
+        const juce::String hint = (v.bpm > 0 ? juce::String ((int) std::lround (v.bpm)) + " BPM · " : juce::String())
+                                  + U8 ("Arrastra el WAV a la Playlist · 24 bits / 44.1 kHz");
+        juce::Font f = bodyFont (12.f);
+        const float tw = textWidth (f, hint);
+        if (tw > 266.f) f = bodyFont (12.f * 266.f / tw);   // el BPM no empuja el texto fuera del pie
+        g.setFont (f);
+        g.drawText (hint, Rc (18.f, 329.f, 270.f, 27.f), juce::Justification::centredLeft, true);
     }
     pill (g, rAi(), fill, kInk, 2.f, t, 10.f, tc);
 }

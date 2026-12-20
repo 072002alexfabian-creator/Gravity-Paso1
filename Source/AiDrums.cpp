@@ -14,8 +14,18 @@ namespace AiDrums {
 
 bool runtimeAvailable() { return false; }
 Status status() { return Status::NotCompiled; }
-bool separate(const gravity::AudioBuf&, gravity::AudioBuf&, const std::function<bool(float)>&, juce::String& err) {
-    err = "esta version no incluye el runtime de IA";
+juce::String modelFileName() { return "htdemucs_ft_drums.onnx"; }
+juce::String missingInfo() { return juce::String::fromUTF8("Este build no trae ONNX Runtime"); }
+
+struct Separator::Impl {};
+Separator::Separator() = default;
+Separator::~Separator() = default;
+std::unique_ptr<Separator> Separator::open(juce::String& err) {
+    err = juce::String::fromUTF8("Este build no trae ONNX Runtime");
+    return nullptr;
+}
+bool Separator::separate(const gravity::AudioBuf&, gravity::AudioBuf&, const std::function<bool(float)>&, juce::String& err) {
+    err = "separador no abierto";
     return false;
 }
 bool deBleedAvailable() { return false; }
@@ -25,7 +35,7 @@ bool deBleed(gravity::AudioBuf&, juce::String& err) { err = "esta version no inc
 
 namespace {
 
-const char* kModelUrl = "https://huggingface.co/StemSplitio/htdemucs-ft-drums-onnx/resolve/main/htdemucs_ft_drums.onnx";
+// 100 % local: el plugin nunca descarga nada al usarse. El modelo (MIT, 316 MB) tiene que estar en disco.
 const char* kModelName = "htdemucs_ft_drums.onnx";
 constexpr int kSeg = 343980;           // muestras por segmento (7.8 s a 44.1 kHz)
 constexpr juce::int64 kModelMinBytes = 250LL * 1024 * 1024;   // un archivo mas chico esta incompleto
@@ -36,46 +46,25 @@ juce::File pluginDir() {
 juce::File userModelDir() {
     return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Gravity").getChildFile("models");
 }
-juce::File findModel() {
-    const juce::File c[2] = {pluginDir().getChildFile(kModelName), userModelDir().getChildFile(kModelName)};
-    for (const auto& f : c) if (f.existsAsFile() && f.getSize() > kModelMinBytes) return f;
+// Carpetas donde se busca el modelo, en este orden (todas locales)
+std::vector<juce::File> modelDirs() {
+    return { pluginDir().getParentDirectory().getChildFile("Resources").getChildFile("models"),   // dentro del bundle .vst3
+             pluginDir().getChildFile("models"),
+             pluginDir(),
+             userModelDir(),                                                                      // %APPDATA%\Gravity\models
+             juce::File::getSpecialLocation(juce::File::commonApplicationDataDirectory).getChildFile("Gravity").getChildFile("Models") };
+}
+juce::File findModel(bool* incomplete = nullptr) {
+    if (incomplete) *incomplete = false;
+    for (const auto& d : modelDirs()) {
+        const auto f = d.getChildFile(kModelName);
+        if (!f.existsAsFile()) continue;
+        if (f.getSize() > kModelMinBytes) return f;
+        if (incomplete) *incomplete = true;
+    }
     return {};
 }
 juce::File runtimeDll() { return pluginDir().getChildFile("onnxruntime.dll"); }
-
-bool downloadModel(const std::function<bool(float)>& progress, juce::File& result, juce::String& err) {
-    const auto dir = userModelDir();
-    if (!dir.createDirectory().wasOk()) { err = "no pude crear la carpeta de modelos"; return false; }
-    const auto tmp = dir.getChildFile(juce::String(kModelName) + ".part");
-    tmp.deleteFile();
-    juce::URL url{juce::String(kModelUrl)};
-    auto in = url.createInputStream(juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
-                                        .withConnectionTimeoutMs(20000)
-                                        .withNumRedirectsToFollow(8));
-    if (!in) { err = "no pude conectar para descargar el modelo"; return false; }
-    const juce::int64 total = in->getTotalLength() > 0 ? in->getTotalLength() : 316LL * 1024 * 1024;
-    {
-        juce::FileOutputStream out(tmp);
-        if (!out.openedOk()) { err = "no pude escribir el modelo"; return false; }
-        std::vector<char> buf(1 << 20);
-        juce::int64 got = 0;
-        while (!in->isExhausted()) {
-            const int n = in->read(buf.data(), (int)buf.size());
-            if (n < 0) { err = "se corto la descarga del modelo"; return false; }
-            if (n == 0) break;
-            out.write(buf.data(), (size_t)n);
-            got += n;
-            if (!progress((float)std::min(1.0, (double)got / (double)total))) { err = "cancelado"; out.flush(); tmp.deleteFile(); return false; }
-        }
-        out.flush();
-    }
-    if (tmp.getSize() < kModelMinBytes) { tmp.deleteFile(); err = "descarga del modelo incompleta"; return false; }
-    const auto dst = dir.getChildFile(kModelName);
-    dst.deleteFile();
-    if (!tmp.moveFileTo(dst)) { err = "no pude guardar el modelo"; return false; }
-    result = dst;
-    return true;
-}
 
 // Carga dinamica de onnxruntime.dll por ruta completa (no depende de ninguna copia del sistema).
 struct Ort {
@@ -92,10 +81,15 @@ struct Ort {
         return true;
     }
 };
+Ort& ortInstance() {
+    static Ort ort;                       // se carga una sola vez por proceso
+    return ort;
+}
 
 }  // namespace
 
 bool runtimeAvailable() { return runtimeDll().existsAsFile(); }
+juce::String modelFileName() { return kModelName; }
 
 Status status() {
     if (!runtimeDll().existsAsFile()) return Status::NoRuntime;
@@ -106,42 +100,82 @@ Status status() {
     return findModel().existsAsFile() ? Status::Ready : Status::NoModel;
 }
 
-bool separate(const gravity::AudioBuf& in, gravity::AudioBuf& drums, const std::function<bool(float)>& progress, juce::String& err) {
-    if (in.size() < 4096 || in.sr != 44100) { err = "audio no valido para la IA"; return false; }
-    juce::File model = findModel();
-    // descarga: ocupa el primer 30 % de la barra de la IA
-    if (!model.existsAsFile()) {
-        if (!downloadModel([&](float v) { return progress(0.30f * v); }, model, err)) return false;
+juce::String missingInfo() {
+    switch (status()) {
+        case Status::NotCompiled: return juce::String::fromUTF8("Este build no trae ONNX Runtime");
+        case Status::NoRuntime:   return juce::String::fromUTF8("Falta onnxruntime.dll junto al plugin");
+        case Status::NoModel: {
+            bool partial = false;
+            findModel(&partial);
+            return partial ? juce::String(kModelName) + juce::String::fromUTF8(" está incompleto · vuelve a copiarlo")
+                           : juce::String::fromUTF8("Falta ") + kModelName + juce::String::fromUTF8(" en %APPDATA%\\Gravity\\models");
+        }
+        case Status::Ready: break;
     }
-    static Ort ort;                       // se carga una sola vez por proceso
-    if (!ort.load(err)) return false;
-    const OrtApi* api = ort.api;
+    return {};
+}
+
+// ---------------------------------------------------------------- separador: la sesion del modelo se carga UNA vez
+struct Separator::Impl {
+    const OrtApi* api = nullptr;
     OrtEnv* env = nullptr;
     OrtSessionOptions* opts = nullptr;
     OrtSession* sess = nullptr;
     OrtMemoryInfo* mem = nullptr;
-    bool ok = false;
+    ~Impl() {
+        if (!api) return;
+        if (mem) api->ReleaseMemoryInfo(mem);
+        if (sess) api->ReleaseSession(sess);
+        if (opts) api->ReleaseSessionOptions(opts);
+        if (env) api->ReleaseEnv(env);
+    }
+};
+
+Separator::Separator() : impl(new Impl) {}
+Separator::~Separator() = default;
+
+std::unique_ptr<Separator> Separator::open(juce::String& err) {
+    if (status() != Status::Ready) { err = missingInfo(); return nullptr; }
+    const juce::File model = findModel();
+    auto& ort = ortInstance();
+    if (!ort.load(err)) return nullptr;
+    std::unique_ptr<Separator> s(new Separator);
+    Impl& m = *s->impl;
+    m.api = ort.api;
+    auto chk = [&](OrtStatus* st) {
+        if (!st) return true;
+        err = juce::String::fromUTF8(m.api->GetErrorMessage(st));
+        m.api->ReleaseStatus(st);
+        return false;
+    };
+    if (!chk(m.api->CreateEnv(ORT_LOGGING_LEVEL_ERROR, "Gravity", &m.env))) return nullptr;
+    if (!chk(m.api->CreateSessionOptions(&m.opts))) return nullptr;
+    const int hc = (int)std::thread::hardware_concurrency();
+    if (!chk(m.api->SetIntraOpNumThreads(m.opts, std::max(2, std::min(8, hc - 2))))) return nullptr;
+    if (!chk(m.api->SetSessionGraphOptimizationLevel(m.opts, ORT_ENABLE_ALL))) return nullptr;
+#ifdef _WIN32
+    if (!chk(m.api->CreateSession(m.env, model.getFullPathName().toWideCharPointer(), m.opts, &m.sess))) return nullptr;
+#else
+    if (!chk(m.api->CreateSession(m.env, model.getFullPathName().toRawUTF8(), m.opts, &m.sess))) return nullptr;
+#endif
+    if (!chk(m.api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &m.mem))) return nullptr;
+    return s;
+}
+
+bool Separator::separate(const gravity::AudioBuf& in, gravity::AudioBuf& drums, const std::function<bool(float)>& progress, juce::String& err) {
+    if (in.size() < 4096 || in.sr != 44100) { err = "audio no valido para la IA"; return false; }
+    const OrtApi* api = impl->api;
+    OrtSession* sess = impl->sess;
+    OrtMemoryInfo* mem = impl->mem;
     auto chk = [&](OrtStatus* s) {
         if (!s) return true;
         err = juce::String::fromUTF8(api->GetErrorMessage(s));
         api->ReleaseStatus(s);
         return false;
     };
-    do {
-        if (!chk(api->CreateEnv(ORT_LOGGING_LEVEL_ERROR, "Gravity", &env))) break;
-        if (!chk(api->CreateSessionOptions(&opts))) break;
-        const int hc = (int)std::thread::hardware_concurrency();
-        if (!chk(api->SetIntraOpNumThreads(opts, std::max(2, std::min(8, hc - 2))))) break;
-        if (!chk(api->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL))) break;
-#ifdef _WIN32
-        if (!chk(api->CreateSession(env, model.getFullPathName().toWideCharPointer(), opts, &sess))) break;
-#else
-        if (!chk(api->CreateSession(env, model.getFullPathName().toRawUTF8(), opts, &sess))) break;
-#endif
-        if (!chk(api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &mem))) break;
-
+    {
         const long N = (long)in.size();
-        const int overlap = kSeg / 10;   // 10 % de solape: menos fragmentos que con 25 % (mas rapido) y empalmes igual de suaves
+        const int overlap = kSeg / 10;   // 10 % de solape dentro del bloque: empalmes suaves por solape-suma
         const int stride = kSeg - overlap;
         std::vector<float> accL((size_t)N, 0.f), accR((size_t)N, 0.f), wsum((size_t)N, 0.f);
         std::vector<float> win((size_t)kSeg, 1.f);
@@ -154,8 +188,7 @@ bool separate(const gravity::AudioBuf& in, gravity::AudioBuf& drums, const std::
         const int64_t shape[3] = {1, 2, kSeg};
         const char* inNames[1] = {"mix"};
         const char* outNames[1] = {"stems"};
-        const int nChunks = (int)std::max<long>(1, (N + stride - 1) / stride);
-        bool cancelled = false, failed = false;
+        const int nChunks = N <= kSeg ? 1 : (int)((N - kSeg + stride - 1) / stride) + 1;   // un bloque de 7.8 s = una sola pasada
         for (int ch = 0; ch < nChunks; ++ch) {
             const long a = (long)ch * stride;
             const long n = std::min<long>(kSeg, N - a);
@@ -167,10 +200,10 @@ bool separate(const gravity::AudioBuf& in, gravity::AudioBuf& drums, const std::
             }
             OrtValue* inVal = nullptr;
             OrtValue* outVal = nullptr;
-            if (!chk(api->CreateTensorWithDataAsOrtValue(mem, inBuf.data(), inBuf.size() * sizeof(float), shape, 3, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &inVal))) { failed = true; break; }
+            if (!chk(api->CreateTensorWithDataAsOrtValue(mem, inBuf.data(), inBuf.size() * sizeof(float), shape, 3, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &inVal))) return false;
             const bool run = chk(api->Run(sess, nullptr, inNames, &inVal, 1, outNames, 1, &outVal));
             api->ReleaseValue(inVal);
-            if (!run) { failed = true; break; }
+            if (!run) return false;
             float* data = nullptr;
             bool good = chk(api->GetTensorMutableData(outVal, (void**)&data)) && data != nullptr;
             if (good) {
@@ -192,11 +225,9 @@ bool separate(const gravity::AudioBuf& in, gravity::AudioBuf& drums, const std::
                 }
             }
             api->ReleaseValue(outVal);
-            if (!good) { failed = true; break; }
-            if (!progress(0.30f + 0.70f * (float)(ch + 1) / (float)nChunks)) { cancelled = true; break; }
+            if (!good) return false;
+            if (!progress((float)(ch + 1) / (float)nChunks)) { err = "cancelado"; return false; }
         }
-        if (cancelled) { err = "cancelado"; break; }
-        if (failed) break;
         drums.sr = 44100;
         drums.l.resize((size_t)N);
         drums.r.resize((size_t)N);
@@ -205,13 +236,8 @@ bool separate(const gravity::AudioBuf& in, gravity::AudioBuf& drums, const std::
             drums.l[(size_t)i] = accL[(size_t)i] / w;
             drums.r[(size_t)i] = accR[(size_t)i] / w;
         }
-        ok = true;
-    } while (false);
-    if (mem) api->ReleaseMemoryInfo(mem);
-    if (sess) api->ReleaseSession(sess);
-    if (opts) api->ReleaseSessionOptions(opts);
-    if (env) api->ReleaseEnv(env);
-    return ok;
+    }
+    return true;
 }
 
 
@@ -245,7 +271,7 @@ bool deBleed(gravity::AudioBuf& shot, juce::String& err) {
     const long maxLen = (long)kHop * (kFrames - 3);
     if (n > maxLen) { err = "golpe demasiado largo para el modelo"; return false; }
 
-    static Ort ort;
+    auto& ort = ortInstance();
     if (!ort.load(err)) return false;
     const OrtApi* api = ort.api;
     static DeBleedSession ds;

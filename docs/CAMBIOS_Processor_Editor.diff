@@ -1,0 +1,183 @@
+--- a/Source/PluginProcessor.h
++++ b/Source/PluginProcessor.h
+@@ -19,6 +19,7 @@
+     {
+         Classic,     // IA apagada por el usuario: separacion percusiva clasica
+         NoRuntime,   // la IA esta pedida pero este build / equipo no trae ONNX Runtime: clasica
++        NoModel,     // hay runtime pero falta (o esta incompleto) el modelo .onnx local: clasica; el pie dice cual falta
+         AiQueued,    // la IA esta pedida y disponible, pero aun no empezo: se analiza la cancion con la via clasica
+         AiRunning,   // la IA esta aislando bloques; los que aun no pasaron por ella siguen siendo clasicos
+         AiDone,      // candidatos aislados por HT-Demucs
+@@ -34,6 +35,8 @@
+         juce::String aiError;
+         bool refining = false;   // sigue analizando en segundo plano (ya hay candidatos de lo analizado hasta ahora)
+         float coverage = 1.0f;   // parte de la cancion ya analizada (0..1)
++        double bpm = 0;          // pulso detectado (0 = sin pulso claro)
++        juce::String aiInfo;     // que falta para la IA (runtime / modelo), tal cual la ve el usuario
+         int aiPct = 0;           // % de la cancion cuyos candidatos salen de la IA
+         juce::String text;       // lo que esta haciendo / el error
+         juce::String song;
+@@ -103,6 +106,8 @@
+     bool userTouched = false;           // el usuario ya eligio / edito un golpe: se conserva aunque cambie el orden
+     float coverage = 1.0f;
+     int aiPct = 0;
++    double bpm = 0;
++    juce::String aiInfoCached;
+     Mode mode = Mode::Classic;
+     AiDrums::Status aiStatusCached = AiDrums::Status::NotCompiled;
+     juce::String aiError;
+--- a/Source/PluginProcessor.cpp
++++ b/Source/PluginProcessor.cpp
+@@ -62,6 +62,11 @@
+         proc.refining = false;
+         proc.text = msg;
+     }
++    void setBpm (double b)
++    {
++        { const juce::ScopedLock sl (proc.lock); proc.bpm = b; }
++        proc.notify();
++    }
+     static int total (const std::array<Slot, 3>& s) { return (int) (s[0].c.size() + s[1].c.size() + s[2].c.size()); }
+ 
+     // Pone en pantalla los mejores golpes de TODA la cancion analizada hasta ahora. Conserva la pestana y, si el usuario ya
+@@ -129,6 +134,7 @@
+             proc.coverage = 0;
+             proc.aiPct = 0;
+             proc.userTouched = false;
++            proc.bpm = 0;
+             proc.text = U8 ("LEYENDO CANCIÓN");
+             proc.songName = file.getFileNameWithoutExtension();
+             for (auto& s : proc.slots) s = Slot();
+@@ -139,13 +145,18 @@
+         const auto stop = [this] { return cancelled(); };
+ 
+         // 0) cache en disco por hash del archivo + modo del motor: una cancion ya analizada vuelve al instante
+-        const bool ai = useAi && AiDrums::runtimeAvailable();
++        const auto aiState = AiDrums::status();
++        const bool ai = useAi && aiState == AiDrums::Status::Ready;   // IA solo si el runtime Y el modelo locales estan de verdad
++        // sin IA por falta de runtime / modelo: modo clasico, rotulado como tal, con el archivo exacto que falta
++        const Mode classicMode = ! useAi ? Mode::Classic : (aiState == AiDrums::Status::NoModel ? Mode::NoModel : Mode::NoRuntime);
++        const juce::String classicInfo = (useAi && ! ai) ? AiDrums::missingInfo() : juce::String();
+         std::array<Slot, 3> cached;
++        double cachedBpm = 0;
+         const auto keyAi = AudioAnalyzer::cacheKey (file, true), keyFast = AudioAnalyzer::cacheKey (file, false);
+-        if (ai && AudioAnalyzer::loadCache (keyAi, cached)) { show (fromSlots (cached, true), false, Mode::AiDone); return; }
+-        const bool haveFast = AudioAnalyzer::loadCache (keyFast, cached);
+-        const Mode classicMode = ! useAi ? Mode::Classic : Mode::NoRuntime;
+-        if (haveFast && ! ai) { show (fromSlots (cached, false), false, classicMode); return; }
++        if (ai && AudioAnalyzer::loadCache (keyAi, cached, &cachedBpm)) { setBpm (cachedBpm); show (fromSlots (cached, true), false, Mode::AiDone); return; }
++        const bool haveFast = AudioAnalyzer::loadCache (keyFast, cached, &cachedBpm);
++        if (haveFast) setBpm (cachedBpm);
++        if (haveFast && ! ai) { show (fromSlots (cached, false), false, classicMode, classicInfo); return; }
+         if (haveFast) show (fromSlots (cached, false), true, Mode::AiQueued);   // ya hay candidatos mientras la IA trabaja
+ 
+         // 1) decodificar: el audio original estereo queda intacto; todo lo demas trabaja sobre copias
+@@ -159,7 +170,10 @@
+ 
+         // 2) bloques de toda la cancion, los de mas percusion primero
+         const auto tiles = planTiles (song.seconds());
+-        const auto order = AudioAnalyzer::tileOrder (song, tiles);
++        TempoInfo tempo;
++        const auto order = AudioAnalyzer::tileOrder (song, tiles, &tempo);
++        const double bpmShown = tempo.confidence >= 0.3 ? tempo.bpm : 0.0;
++        setBpm (bpmShown);
+         HitPool pool ((int) tiles.size());
+         const Mode whileClassic = ai ? Mode::AiQueued : classicMode;
+ 
+@@ -172,7 +186,7 @@
+         if (! okClassic)   // cancelado: se conserva lo que ya se analizo, rotulado como parcial (cobertura < 100 %)
+         {
+             if (pool.tilesDone() > 0 && ! haveFast)
+-                show (AudioAnalyzer::snapshot (pool), false, ai ? Mode::AiFailed : classicMode, ai ? U8 ("cancelada") : juce::String());
++                show (AudioAnalyzer::snapshot (pool), false, ai ? Mode::AiFailed : classicMode, ai ? U8 ("cancelada") : classicInfo);
+             else
+             {
+                 const juce::ScopedLock sl (proc.lock);
+@@ -182,8 +196,8 @@
+             return;
+         }
+         Snap classicSnap = AudioAnalyzer::snapshot (pool);
+-        AudioAnalyzer::saveCache (keyFast, classicSnap.slots);
+-        if (! ai) { show (classicSnap, false, classicMode); return; }
++        AudioAnalyzer::saveCache (keyFast, classicSnap.slots, bpmShown);
++        if (! ai) { show (classicSnap, false, classicMode, classicInfo); return; }
+         show (classicSnap, true, Mode::AiRunning);
+ 
+         // 4) IA: HT-Demucs solo en el stem de bateria, bloque a bloque; cada bloque listo reemplaza al clasico
+@@ -192,7 +206,7 @@
+         if (okAi)
+         {
+             const Snap aiSnap = AudioAnalyzer::snapshot (pool);
+-            AudioAnalyzer::saveCache (keyAi, aiSnap.slots);
++            AudioAnalyzer::saveCache (keyAi, aiSnap.slots, bpmShown);
+             show (aiSnap, false, Mode::AiDone);
+             return;
+         }
+@@ -213,8 +227,10 @@
+ void GravityProcessor::refreshAiStatus()
+ {
+     const auto s = AiDrums::status();
++    const auto info = AiDrums::missingInfo();
+     const juce::ScopedLock sl (lock);
+     aiStatusCached = s;
++    aiInfoCached = info;
+ }
+ 
+ GravityProcessor::~GravityProcessor()
+@@ -261,7 +277,7 @@
+     View v;
+     const juce::ScopedLock sl (lock);
+     v.status = status; v.refining = refining; v.mode = mode; v.aiStatus = aiStatusCached; v.aiError = aiError; v.progress = progress; v.text = text; v.song = songName;
+-    v.coverage = coverage; v.aiPct = aiPct; v.tab = tab; v.clean = clean; v.dark = dark; v.aiWanted = aiWanted;
++    v.coverage = coverage; v.aiPct = aiPct; v.bpm = bpm; v.aiInfo = aiInfoCached; v.tab = tab; v.clean = clean; v.dark = dark; v.aiWanted = aiWanted;
+     v.aiRuntime = AiDrums::runtimeAvailable();
+     for (int t = 0; t < 3; ++t) v.found[t] = slots[(size_t) t].found;
+     const auto& s = slots[(size_t) tab];
+--- a/Source/PluginEditor.cpp
++++ b/Source/PluginEditor.cpp
+@@ -448,6 +448,7 @@
+     {
+         case M::Classic:   t = U8 ("IA: APAGADA · CLÁSICO"); fill = kSlate; tc = kPaper; break;
+         case M::NoRuntime: t = U8 ("IA: SIN RUNTIME · CLÁSICO"); fill = kPaper; break;
++        case M::NoModel:   t = U8 ("IA: FALTA EL MODELO · CLÁSICO"); fill = kPaper; break;
+         case M::AiQueued:  t = U8 ("IA: EN COLA · CLÁSICO POR AHORA"); fill = kPaper; break;
+         case M::AiRunning: t = v.aiPct > 0 ? U8 ("IA: ") + juce::String (v.aiPct) + U8 (" % AISLADO · RESTO CLÁSICO") : U8 ("IA: AISLANDO… (CLÁSICO POR AHORA)"); fill = kPaper; break;
+         case M::AiDone:    t = U8 ("IA: ACTIVA (DEMUCS)"); break;
+@@ -458,25 +459,31 @@
+         if (! v.aiWanted) { t = U8 ("IA: APAGADA · CLÁSICO"); fill = kSlate; tc = kPaper; }
+         else if (v.aiStatus == AiDrums::Status::NotCompiled || v.aiStatus == AiDrums::Status::NoRuntime) { t = U8 ("IA: SIN RUNTIME · CLÁSICO"); fill = kPaper; tc = kInk; }
+         else if (v.aiStatus == AiDrums::Status::Ready) { t = U8 ("IA: LISTA (DEMUCS)"); fill = kLime; tc = kInk; }
+-        else { t = U8 ("IA: FALTA EL MODELO · SE DESCARGA AL USAR"); fill = kPaper; tc = kInk; }
++        else { t = U8 ("IA: FALTA EL MODELO · CLÁSICO"); fill = kPaper; tc = kInk; }
+     }
+     if (empty)
+     {
+         g.setColour (s.footText);
+         g.setFont (bodyFont (12.f));
+-        g.drawText (U8 ("Arrastra una canción para empezar"), Rc (18.f, 329.f, 270.f, 27.f), juce::Justification::centredLeft, true);
++        const bool aiMissing = v.aiWanted && v.aiStatus != AiDrums::Status::Ready && v.aiInfo.isNotEmpty();
++        g.drawText (aiMissing ? v.aiInfo : U8 ("Arrastra una canción para empezar"), Rc (18.f, 329.f, 270.f, 27.f), juce::Justification::centredLeft, true);
+     }
+-    else if (v.mode == M::AiFailed && v.aiError.isNotEmpty())   // el motivo, en el pie, para no ocultarlo
++    else if ((v.mode == M::AiFailed || v.mode == M::NoModel || v.mode == M::NoRuntime) && v.aiError.isNotEmpty())   // el motivo (y el archivo que falta), en el pie, para no ocultarlo
+     {
+         g.setColour (s.footText);
+         g.setFont (bodyFont (11.f));
+-        g.drawText (v.aiError.substring (0, 60), Rc (18.f, 329.f, 270.f, 27.f), juce::Justification::centredLeft, true);
++        g.drawText (v.aiError.substring (0, 80), Rc (18.f, 329.f, 270.f, 27.f), juce::Justification::centredLeft, true);
+     }
+     else
+     {
+         g.setColour (s.footText);
+-        g.setFont (bodyFont (12.f));
+-        g.drawText (U8 ("Arrastra el WAV a la Playlist · 24 bits / 44.1 kHz"), Rc (18.f, 329.f, 270.f, 27.f), juce::Justification::centredLeft, true);
++        const juce::String hint = (v.bpm > 0 ? juce::String ((int) std::lround (v.bpm)) + " BPM · " : juce::String())
++                                  + U8 ("Arrastra el WAV a la Playlist · 24 bits / 44.1 kHz");
++        juce::Font f = bodyFont (12.f);
++        const float tw = textWidth (f, hint);
++        if (tw > 266.f) f = bodyFont (12.f * 266.f / tw);   // el BPM no empuja el texto fuera del pie
++        g.setFont (f);
++        g.drawText (hint, Rc (18.f, 329.f, 270.f, 27.f), juce::Justification::centredLeft, true);
+     }
+     pill (g, rAi(), fill, kInk, 2.f, t, 10.f, tc);
+ }

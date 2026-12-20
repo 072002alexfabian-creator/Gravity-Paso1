@@ -2,6 +2,7 @@
 // El runtime (onnxruntime.dll) y el modelo son opcionales: si faltan, el plugin usa el metodo clasico.
 #pragma once
 #include <functional>
+#include <memory>
 #include <juce_core/juce_core.h>
 #include "../engine/gravity_engine.h"
 
@@ -14,10 +15,30 @@ bool runtimeAvailable();
 enum class Status { NotCompiled, NoRuntime, NoModel, Ready };
 Status status();
 
-// Aisla la bateria de 'in' (44.1 kHz estereo). 'drums' sale con la misma longitud.
-// El modelo se busca junto al plugin o en AppData/Gravity/models; si no esta, se descarga (unos 316 MB, una sola vez).
-// 'progress' recibe 0..1 y devuelve false para cancelar.
-bool separate(const gravity::AudioBuf& in, gravity::AudioBuf& drums, const std::function<bool(float)>& progress, juce::String& err);
+// Nombre del modelo local (HT-Demucs fine-tuned a bateria, ONNX, MIT). El plugin NO descarga nada al usarse.
+juce::String modelFileName();
+// Texto corto y exacto de lo que falta ("" si todo esta listo): runtime, modelo, o modelo incompleto.
+juce::String missingInfo();
+
+// Carpetas donde se busca el modelo, todas locales y en este orden:
+//   <plugin>.vst3\Contents\Resources\models, <carpeta del plugin>\models, <carpeta del plugin>,
+//   %APPDATA%\Gravity\models, %ProgramData%\Gravity\Models
+
+// Sesion de HT-Demucs. El modelo se carga UNA vez (open) y se reutiliza para todos los bloques de la cancion.
+class Separator {
+public:
+    ~Separator();
+    // nullptr si falta el runtime o el modelo: 'err' dice cual (nunca intenta descargar).
+    static std::unique_ptr<Separator> open(juce::String& err);
+    // Aisla la bateria de 'in' (44.1 kHz estereo). 'drums' sale con la misma longitud.
+    // 'progress' recibe 0..1 y devuelve false para cancelar.
+    bool separate(const gravity::AudioBuf& in, gravity::AudioBuf& drums, const std::function<bool(float)>& progress, juce::String& err);
+
+private:
+    Separator();
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
 
 // Etapa 2 (opcional): limpieza neuronal de un golpe suelto con un segundo modelo ONNX de mascara espectral.
 // Contrato del modelo (archivo `gravity_debleed.onnx`, junto al plugin, en %APPDATA%\Gravity\models o en %ProgramData%\Gravity\Models):

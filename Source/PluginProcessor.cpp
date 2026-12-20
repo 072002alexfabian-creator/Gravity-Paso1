@@ -62,6 +62,11 @@ private:
         proc.refining = false;
         proc.text = msg;
     }
+    void setBpm (double b)
+    {
+        { const juce::ScopedLock sl (proc.lock); proc.bpm = b; }
+        proc.notify();
+    }
     static int total (const std::array<Slot, 3>& s) { return (int) (s[0].c.size() + s[1].c.size() + s[2].c.size()); }
 
     // Pone en pantalla los mejores golpes de TODA la cancion analizada hasta ahora. Conserva la pestana y, si el usuario ya
@@ -129,6 +134,7 @@ private:
             proc.coverage = 0;
             proc.aiPct = 0;
             proc.userTouched = false;
+            proc.bpm = 0;
             proc.text = U8 ("LEYENDO CANCIÓN");
             proc.songName = file.getFileNameWithoutExtension();
             for (auto& s : proc.slots) s = Slot();
@@ -139,13 +145,18 @@ private:
         const auto stop = [this] { return cancelled(); };
 
         // 0) cache en disco por hash del archivo + modo del motor: una cancion ya analizada vuelve al instante
-        const bool ai = useAi && AiDrums::runtimeAvailable();
+        const auto aiState = AiDrums::status();
+        const bool ai = useAi && aiState == AiDrums::Status::Ready;   // IA solo si el runtime Y el modelo locales estan de verdad
+        // sin IA por falta de runtime / modelo: modo clasico, rotulado como tal, con el archivo exacto que falta
+        const Mode classicMode = ! useAi ? Mode::Classic : (aiState == AiDrums::Status::NoModel ? Mode::NoModel : Mode::NoRuntime);
+        const juce::String classicInfo = (useAi && ! ai) ? AiDrums::missingInfo() : juce::String();
         std::array<Slot, 3> cached;
+        double cachedBpm = 0;
         const auto keyAi = AudioAnalyzer::cacheKey (file, true), keyFast = AudioAnalyzer::cacheKey (file, false);
-        if (ai && AudioAnalyzer::loadCache (keyAi, cached)) { show (fromSlots (cached, true), false, Mode::AiDone); return; }
-        const bool haveFast = AudioAnalyzer::loadCache (keyFast, cached);
-        const Mode classicMode = ! useAi ? Mode::Classic : Mode::NoRuntime;
-        if (haveFast && ! ai) { show (fromSlots (cached, false), false, classicMode); return; }
+        if (ai && AudioAnalyzer::loadCache (keyAi, cached, &cachedBpm)) { setBpm (cachedBpm); show (fromSlots (cached, true), false, Mode::AiDone); return; }
+        const bool haveFast = AudioAnalyzer::loadCache (keyFast, cached, &cachedBpm);
+        if (haveFast) setBpm (cachedBpm);
+        if (haveFast && ! ai) { show (fromSlots (cached, false), false, classicMode, classicInfo); return; }
         if (haveFast) show (fromSlots (cached, false), true, Mode::AiQueued);   // ya hay candidatos mientras la IA trabaja
 
         // 1) decodificar: el audio original estereo queda intacto; todo lo demas trabaja sobre copias
@@ -159,7 +170,10 @@ private:
 
         // 2) bloques de toda la cancion, los de mas percusion primero
         const auto tiles = planTiles (song.seconds());
-        const auto order = AudioAnalyzer::tileOrder (song, tiles);
+        TempoInfo tempo;
+        const auto order = AudioAnalyzer::tileOrder (song, tiles, &tempo);
+        const double bpmShown = tempo.confidence >= 0.3 ? tempo.bpm : 0.0;
+        setBpm (bpmShown);
         HitPool pool ((int) tiles.size());
         const Mode whileClassic = ai ? Mode::AiQueued : classicMode;
 
@@ -172,7 +186,7 @@ private:
         if (! okClassic)   // cancelado: se conserva lo que ya se analizo, rotulado como parcial (cobertura < 100 %)
         {
             if (pool.tilesDone() > 0 && ! haveFast)
-                show (AudioAnalyzer::snapshot (pool), false, ai ? Mode::AiFailed : classicMode, ai ? U8 ("cancelada") : juce::String());
+                show (AudioAnalyzer::snapshot (pool), false, ai ? Mode::AiFailed : classicMode, ai ? U8 ("cancelada") : classicInfo);
             else
             {
                 const juce::ScopedLock sl (proc.lock);
@@ -182,8 +196,8 @@ private:
             return;
         }
         Snap classicSnap = AudioAnalyzer::snapshot (pool);
-        AudioAnalyzer::saveCache (keyFast, classicSnap.slots);
-        if (! ai) { show (classicSnap, false, classicMode); return; }
+        AudioAnalyzer::saveCache (keyFast, classicSnap.slots, bpmShown);
+        if (! ai) { show (classicSnap, false, classicMode, classicInfo); return; }
         show (classicSnap, true, Mode::AiRunning);
 
         // 4) IA: HT-Demucs solo en el stem de bateria, bloque a bloque; cada bloque listo reemplaza al clasico
@@ -192,7 +206,7 @@ private:
         if (okAi)
         {
             const Snap aiSnap = AudioAnalyzer::snapshot (pool);
-            AudioAnalyzer::saveCache (keyAi, aiSnap.slots);
+            AudioAnalyzer::saveCache (keyAi, aiSnap.slots, bpmShown);
             show (aiSnap, false, Mode::AiDone);
             return;
         }
@@ -213,8 +227,10 @@ GravityProcessor::GravityProcessor()
 void GravityProcessor::refreshAiStatus()
 {
     const auto s = AiDrums::status();
+    const auto info = AiDrums::missingInfo();
     const juce::ScopedLock sl (lock);
     aiStatusCached = s;
+    aiInfoCached = info;
 }
 
 GravityProcessor::~GravityProcessor()
@@ -261,7 +277,7 @@ GravityProcessor::View GravityProcessor::getView() const
     View v;
     const juce::ScopedLock sl (lock);
     v.status = status; v.refining = refining; v.mode = mode; v.aiStatus = aiStatusCached; v.aiError = aiError; v.progress = progress; v.text = text; v.song = songName;
-    v.coverage = coverage; v.aiPct = aiPct; v.tab = tab; v.clean = clean; v.dark = dark; v.aiWanted = aiWanted;
+    v.coverage = coverage; v.aiPct = aiPct; v.bpm = bpm; v.aiInfo = aiInfoCached; v.tab = tab; v.clean = clean; v.dark = dark; v.aiWanted = aiWanted;
     v.aiRuntime = AiDrums::runtimeAvailable();
     for (int t = 0; t < 3; ++t) v.found[t] = slots[(size_t) t].found;
     const auto& s = slots[(size_t) tab];

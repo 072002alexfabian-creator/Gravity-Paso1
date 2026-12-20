@@ -39,7 +39,8 @@ public:
 
     // Orden de los bloques: mas actividad de bombo + caja a la vez primero. Flujo espectral con juce::dsp::FFT
     // (orden 10, ventana Hann) sobre un downmix mono dedicado; el buffer estereo no se modifica.
-    static std::vector<int> tileOrder (const gravity::AudioBuf& song, const std::vector<gravity::Tile>& tiles);
+    // Si se pasa 'tempo', tambien devuelve el pulso (BPM) de toda la cancion con la misma envolvente.
+    static std::vector<int> tileOrder (const gravity::AudioBuf& song, const std::vector<gravity::Tile>& tiles, gravity::TempoInfo* tempo = nullptr);
 
     // Fase 1: cancion completa con separacion percusiva clasica. El primer bloque se hace en el hilo que llama
     // (candidatos en < 1 s); el resto va a un ThreadPool. false = cancelado.
@@ -54,6 +55,6 @@ public:
 
     // Cache en disco por hash del archivo + modo del motor (IA si/no + version del analisis).
     static juce::String cacheKey (const juce::File&, bool ai);
-    static bool loadCache (const juce::String& key, std::array<gravity::Slot, 3>& out);
-    static void saveCache (const juce::String& key, const std::array<gravity::Slot, 3>& slots);
+    static bool loadCache (const juce::String& key, std::array<gravity::Slot, 3>& out, double* bpm = nullptr);
+    static void saveCache (const juce::String& key, const std::array<gravity::Slot, 3>& slots, double bpm = 0.0);
 };

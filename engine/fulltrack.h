@@ -33,6 +33,15 @@ AudioBuf sliceTile(const AudioBuf& song, const Tile& tile);
 // Devuelve solo golpes propios del bloque, de tipo reconocido y con limpieza >= kMinCleanliness.
 std::vector<DrumHit> analyzeTile(const AudioBuf& stem, const Tile& tile);
 
+// ---- tempo -----------------------------------------------------------------
+struct TempoInfo {
+    double bpm = 0;          // 0 = no hay pulso claro
+    double confidence = 0;   // 0..1: cuanto destaca el pulso sobre el resto de periodos
+};
+// 'env' es la fuerza de ataque por cuadro (flujo espectral grave + agudo, de toda la cancion) y 'fps' los cuadros por segundo.
+// Autocorrelacion con peine de armonicos y plegado al rango 70-160 BPM.
+TempoInfo estimateTempo(const std::vector<float>& env, double fps);
+
 class HitPool {
 public:
     explicit HitPool(int tileCount);
