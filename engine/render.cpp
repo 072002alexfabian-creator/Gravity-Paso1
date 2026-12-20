@@ -170,6 +170,38 @@ static size_t tailLength(const AudioBuf& a) {
     return std::max<size_t>(len, std::min(n, (size_t)(0.03 * a.sr)));
 }
 
+void restoreBody(AudioBuf& proc, const AudioBuf& dry, int soundType) {
+    double fLo = 0, fHi = 0;
+    float strength = 1.f;   // cuanto del original vuelve a la banda
+    if (soundType == 0) { fLo = 0; fHi = 160; }
+    else if (soundType == 1) { fLo = 120; fHi = 450; }
+    else if (soundType == 2) { fLo = 700; fHi = 3500; strength = 0.6f; }   // clap: el cuerpo es la banda media; vuelve en parte para no devolver el ruido
+    else return;
+    const size_t n = std::min(proc.size(), dry.size());
+    if (n < 64) return;
+    auto band = [&](const std::vector<float>& src) {
+        std::vector<float> hi(src.begin(), src.begin() + (long)n);
+        auto lp = [&](std::vector<float>& x, double f) {
+            const auto bq = dsp::Biquad::design(dsp::Biquad::LowPass, dry.sr, f, 0.0, 0.7071);
+            dsp::filterZeroPhase(x, bq);
+            dsp::filterZeroPhase(x, bq);   // 4o orden
+        };
+        lp(hi, fHi);
+        if (fLo > 0) {
+            std::vector<float> lo(src.begin(), src.begin() + (long)n);
+            lp(lo, fLo);
+            for (size_t i = 0; i < n; ++i) hi[i] -= lo[i];
+        }
+        return hi;
+    };
+    for (int ch = 0; ch < 2; ++ch) {
+        std::vector<float>& p = ch == 0 ? proc.l : proc.r;
+        const std::vector<float>& d = ch == 0 ? dry.l : dry.r;
+        const std::vector<float> bp = band(p), bd = band(d);
+        for (size_t i = 0; i < n; ++i) p[i] += strength * (bd[i] - bp[i]);
+    }
+}
+
 AudioBuf renderShot(const AudioBuf& base, const ShotParams& p) {
     AudioBuf o = base;
     size_t n = o.size();

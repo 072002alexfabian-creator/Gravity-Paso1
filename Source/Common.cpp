@@ -118,6 +118,7 @@ AudioBuf finishShot (const Wave& w, const Marks& m, float clean, int soundType)
     sp.fadeOut = 0.0f;
     sp.zeroCross = false;
     AudioBuf proc = renderShot (dry, sp);
+    restoreBody (proc, dry, soundType);   // el cuerpo (grave del kick, cuerpo del snare) vuelve a ser el del original
     const size_t len = std::min (dry.size(), proc.size());
     out = dry;
     out.l.resize (len);
@@ -132,9 +133,11 @@ AudioBuf finishShot (const Wave& w, const Marks& m, float clean, int soundType)
     }
     applyFades (out, fadeIn, std::min<juce::int64> (fadeOutStart, (juce::int64) len));
 
-    float pk = 1.0e-9f;
+    // el nivel del corte original se conserva (el sonido no cambia de volumen con CLEAN); solo se evita pasar de -0.1 dB
+    float pk = 1.0e-9f, pkDry = 1.0e-9f;
     for (size_t i = 0; i < len; ++i) pk = std::max ({ pk, std::abs (out.l[i]), std::abs (out.r[i]) });
-    const float g = std::pow (10.0f, -1.0f / 20.0f) / pk;
+    for (size_t i = 0; i < len; ++i) pkDry = std::max ({ pkDry, std::abs (dry.l[i]), std::abs (dry.r[i]) });
+    const float g = std::min (pkDry, 0.989f) / pk;
     for (size_t i = 0; i < len; ++i) { out.l[i] *= g; out.r[i] *= g; }
     return out;
 }

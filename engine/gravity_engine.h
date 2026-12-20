@@ -168,6 +168,9 @@ struct ShotParams {
 };
 
 AudioBuf renderShot(const AudioBuf& base, const ShotParams& p);
+// Fidelidad con CLEAN alto: la banda del cuerpo del sonido (kick < 160 Hz, snare 120-450 Hz) se toma otra vez del corte original,
+// asi la limpieza quita ruido y cola pero no adelgaza el golpe. Clap: banda 700-3500 Hz al 60 %.
+void restoreBody(AudioBuf& proc, const AudioBuf& dry, int soundType);
 
 // --------------------------------------------------------------- Archivos
 bool writeWav24(const std::string& path, const AudioBuf& a);
