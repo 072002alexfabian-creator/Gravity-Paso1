@@ -151,7 +151,7 @@ GravityEditor::Hit GravityEditor::hitTest (juce::Point<float> p, const GravityPr
         if (rNext().contains (p)) return Hit::Next;
         if (rTrack().expanded (8.f, 12.f).contains (p)) return Hit::Clean;
         if (rExport().contains (p)) return Hit::Export;
-        if (v.refining && juce::Rectangle<float> (rWell().getCentreX() - 160.f, rWell().getY() + 4.f, 320.f, 20.f).contains (p)) return Hit::Cancel;
+        if (v.refining && rWell().contains (p)) return Hit::Cancel;   // la tarjeta de progreso ocupa todo el pozo
         const auto& m = v.marks;
         const auto& w = *v.wave;
         const float xs = xOf (m.start, w), xf = xOf (m.fadeStart, w), xe = xOf (m.end, w);
@@ -295,7 +295,7 @@ void GravityEditor::paintWell (juce::Graphics& g, const Skin& s, const GravityPr
     g.setColour (s.well);
     g.fillRoundedRectangle (r, 14.f);
 
-    if (v.status == St::Working)
+    if (v.status == St::Working || (v.status == St::Ready && v.refining))   // analizando: tarjeta grande con barra, tambien con candidatos ya listos
     {
         g.setColour (kLime);
         g.setFont (titleFont (20.f));
@@ -309,7 +309,7 @@ void GravityEditor::paintWell (juce::Graphics& g, const Skin& s, const GravityPr
         g.drawRoundedRectangle (bar.reduced (1.f), 6.f, 2.f);
         g.setFont (bodyFont (11.f));
         g.setColour (s.handle.withAlpha (0.7f));
-        g.drawText (U8 ("clic para cancelar"), Rc (r.getX(), r.getY() + 86.f, r.getWidth(), 18.f), juce::Justification::centred, false);
+        g.drawText (v.status == St::Ready ? U8 ("ya hay golpes · clic para cancelar y quedarte con lo analizado") : U8 ("clic para cancelar"), Rc (r.getX(), r.getY() + 86.f, r.getWidth(), 18.f), juce::Justification::centred, false);
     }
     else
     {
@@ -320,23 +320,43 @@ void GravityEditor::paintWell (juce::Graphics& g, const Skin& s, const GravityPr
         g.setColour (s.handle.withAlpha (0.35f));
         g.drawLine (kWx0, mid, kWx1, mid, 1.5f);
 
-        juce::Path wave;
+        // contorno suave: una columna cada 1.5 px, picos de 32 muestras, suavizado de 5 puntos y curva continua
         const int nb = (int) w.pkMax.size();
-        const float step = 4.f;
-        bool first = true;
-        for (float x = kWx0; x <= kWx1; x += step)
+        const float step = 1.5f;
+        const int nc = std::max (2, (int) ((kWx1 - kWx0) / step) + 1);
+        std::vector<float> top ((size_t) nc), bot ((size_t) nc);
+        for (int c = 0; c < nc; ++c)
         {
-            const int b0 = juce::jlimit (0, nb - 1, (int) ((x - kWx0) / (kWx1 - kWx0) * (float) nb));
-            const int b1 = juce::jlimit (b0, nb - 1, (int) ((x + step - kWx0) / (kWx1 - kWx0) * (float) nb));
+            const float x0 = kWx0 + (float) c * step;
+            const int b0 = juce::jlimit (0, nb - 1, (int) ((x0 - kWx0) / (kWx1 - kWx0) * (float) nb));
+            const int b1 = juce::jlimit (b0, nb - 1, (int) ((x0 + step - kWx0) / (kWx1 - kWx0) * (float) nb));
             float hi = -1e9f, lo = 1e9f;
             for (int b = b0; b <= b1; ++b) { hi = std::max (hi, w.pkMax[(size_t) b]); lo = std::min (lo, w.pkMin[(size_t) b]); }
-            const float yh = mid - hi / pk * amp, yl = mid - lo / pk * amp;
-            if (first) { wave.startNewSubPath (x, yh); first = false; }
-            else wave.lineTo (x, yh);
-            wave.lineTo (x + step * 0.5f, yl);
+            top[(size_t) c] = std::max (0.f, hi) / pk;      // la parte de arriba nunca baja de la linea central
+            bot[(size_t) c] = std::min (0.f, lo) / pk;
         }
+        auto smooth = [nc] (std::vector<float>& v)
+        {
+            static const float k[5] = { 0.1f, 0.2f, 0.4f, 0.2f, 0.1f };
+            std::vector<float> o (v.size());
+            for (int c = 0; c < nc; ++c)
+            {
+                float a = 0.f;
+                for (int t = -2; t <= 2; ++t) a += k[t + 2] * v[(size_t) juce::jlimit (0, nc - 1, c + t)];
+                o[(size_t) c] = a;
+            }
+            v = o;
+        };
+        smooth (top); smooth (bot);
+        juce::Path wave;
+        wave.startNewSubPath (kWx0, mid - top[0] * amp);
+        for (int c = 1; c < nc; ++c) wave.lineTo (kWx0 + (float) c * step, mid - top[(size_t) c] * amp);
+        for (int c = nc - 1; c >= 0; --c) wave.lineTo (kWx0 + (float) c * step, mid - bot[(size_t) c] * amp);
+        wave.closeSubPath();
+        g.setColour (s.wave.withAlpha (0.16f));
+        g.fillPath (wave);
         g.setColour (s.wave);
-        g.strokePath (wave, juce::PathStrokeType (3.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.strokePath (wave.createPathWithRoundedCorners (3.f), juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
         // lo que queda fuera del recorte se atenua
         const float xs = xOf (v.marks.start, w), xf = xOf (v.marks.fadeStart, w), xe = xOf (v.marks.end, w);
@@ -362,9 +382,9 @@ void GravityEditor::paintWell (juce::Graphics& g, const Skin& s, const GravityPr
         else
             pill (g, Rc (r.getCentreX() - 118.f, r.getY() + 5.f, 236.f, 18.f), juce::Colours::transparentBlack, s.handle, 2.f, U8 ("ARRASTRA LA ONDA A LA PLAYLIST"), 10.f, s.handle);
         // el rotulo dice de donde salen los candidatos: solo "IA" si de verdad los aislo Demucs
-        const bool ai = v.mode == GravityProcessor::Mode::AiDone;
+        const bool ai = v.mode == GravityProcessor::Mode::AiDone || v.mode == GravityProcessor::Mode::AiPartial;
         const bool mixed = v.mode == GravityProcessor::Mode::AiRunning && v.aiPct > 0;
-        juce::String src = ai ? U8 (" GOLPES · AISLADOS CON IA") : (mixed ? U8 (" GOLPES · MEZCLA IA / CLÁSICO") : U8 (" GOLPES · MODO CLÁSICO"));
+        juce::String src = v.mode == GravityProcessor::Mode::AiPartial ? U8 (" GOLPES · IA PARCIAL") : ai ? U8 (" GOLPES · AISLADOS CON IA") : (mixed ? U8 (" GOLPES · MEZCLA IA / CLÁSICO") : U8 (" GOLPES · MODO CLÁSICO"));
         if (! v.refining && v.coverage < 0.999f)   // se cancelo: lo que se ve es solo la parte ya analizada
             src = U8 (" GOLPES · ") + juce::String ((int) std::round (v.coverage * 100.f)) + U8 (" % ANALIZADO");
         pill (g, Rc (r.getX() + 8.f, r.getBottom() - 25.f, 196.f, 18.f), ai ? kLime : kPaper, kInk, 2.f,
@@ -452,6 +472,7 @@ void GravityEditor::paintFooter (juce::Graphics& g, const Skin& s, const Gravity
         case M::AiQueued:  t = U8 ("IA: EN COLA · CLÁSICO POR AHORA"); fill = kPaper; break;
         case M::AiRunning: t = v.aiPct > 0 ? U8 ("IA: ") + juce::String (v.aiPct) + U8 (" % AISLADO · RESTO CLÁSICO") : U8 ("IA: AISLANDO… (CLÁSICO POR AHORA)"); fill = kPaper; break;
         case M::AiDone:    t = U8 ("IA: ACTIVA (DEMUCS)"); break;
+        case M::AiPartial: t = U8 ("IA: ACTIVA · PARTE PERCUSIVA"); break;
         case M::AiFailed:  t = U8 ("IA: FALLÓ · CLÁSICO"); fill = kPaper; break;
     }
     if (empty)   // antes de cargar nada: el estado real del motor neuronal, sin disfrazarlo

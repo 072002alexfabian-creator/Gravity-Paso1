@@ -16,6 +16,7 @@ namespace gravity {
 
 constexpr double kTileCoreSec = 6.6;      // 6.6 + 2 x 0.6 = 7.8 s: justo un segmento de HT-Demucs
 constexpr double kTileOverlapSec = 0.6;
+constexpr int kAiPreferMinTiles = 4;      // con 4 bloques de IA o mas, los candidatos salen SOLO de bloques de IA
 constexpr int kKeepShotsPerType = 16;     // audio de los 16 mejores por tipo y capa; del resto solo se guardan los datos
 
 struct Tile {
@@ -70,7 +71,9 @@ private:
     struct TileSlot {
         Layer classic, ai;
     };
-    const Layer* active(const TileSlot& s) const { return s.ai.done ? &s.ai : (s.classic.done ? &s.classic : nullptr); }
+    // con suficientes bloques de IA se usan solo esos (sus golpes son mas limpios y no son comparables con los clasicos)
+    const Layer* active(const TileSlot& s, bool aiOnly) const { return s.ai.done ? &s.ai : ((s.classic.done && !aiOnly) ? &s.classic : nullptr); }
+    bool aiOnlyLocked() const { int n = 0; for (const auto& t : tiles_) n += t.ai.done ? 1 : 0; return n >= kAiPreferMinTiles; }
     void trim(bool ai);   // quita el audio de los que no estan entre los mejores de su tipo (ahorra memoria)
 
     mutable std::mutex mu_;

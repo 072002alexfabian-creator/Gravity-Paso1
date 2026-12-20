@@ -25,6 +25,7 @@ struct DrumHit {
     float pre = 0, free = 0, tail = 0, level = 0;   // componentes de la limpieza (0..1)
     double freeMs = 0;         // ventana libre hasta el siguiente golpe
     float sbody = 0, snoise = 0, skick = 0;   // fracciones espectrales (diagnostico)
+    float heft = 0;            // solo kicks: peso (subgrave 30-90 Hz tras el clic) y poco ruido de agudos tras el clic (0..1)
     int bursts = 0;            // rafagas de energia en la banda media (aplauso)
     AudioBuf shot;             // audio cortado (estereo); solo se rellena en golpes reconocidos
 };

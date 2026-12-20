@@ -10,7 +10,7 @@
 
 namespace gravity
 {
-constexpr int kPeakBin = 256;                     // muestras por bloque de picos
+constexpr int kPeakBin = 32;                     // muestras por bloque de picos
 constexpr juce::int64 kMinHitSamples = 88;        // 2 ms
 
 // Audio de un golpe (estereo, 44.1 kHz) con picos precalculados para dibujar.

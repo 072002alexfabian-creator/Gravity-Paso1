@@ -218,7 +218,7 @@ bool AudioAnalyzer::analyzeClassic (const AudioBuf& song, const std::vector<Tile
 
 // ------------------------------------------------------------------ fase 2: IA (HT-Demucs local), un bloque cada vez
 bool AudioAnalyzer::analyzeAi (const AudioBuf& song, const std::vector<Tile>& tiles, const std::vector<int>& order,
-                               HitPool& pool, const Cancel& cancel, const Progress& progress, const OnSnapshot& onSnapshot, juce::String& note)
+                               HitPool& pool, const Cancel& cancel, const Progress& progress, const OnSnapshot& onSnapshot, juce::String& note, int maxTiles, int* tilesDone)
 {
     // 100 % local: si falta el runtime o el modelo, 'note' dice exactamente que archivo falta. Nunca se descarga nada.
     progress (0.0f, U8 ("CARGANDO MODELO"));
@@ -229,11 +229,13 @@ bool AudioAnalyzer::analyzeAi (const AudioBuf& song, const std::vector<Tile>& ti
         note = err;
         return false;
     }
-    const int total = (int) tiles.size();
+    const int total = std::max (1, std::min ((int) tiles.size(), maxTiles));   // solo los bloques con mas percusion (van primero en 'order')
     int done = 0;
+    if (tilesDone != nullptr) *tilesDone = 0;
     for (const int idx : order)
     {
         if (cancel()) return false;
+        if (done >= total) break;
         const Tile& t = tiles[(size_t) idx];
         const AudioBuf seg = sliceTile (song, t);
         AudioBuf stem;
@@ -251,6 +253,7 @@ bool AudioAnalyzer::analyzeAi (const AudioBuf& song, const std::vector<Tile>& ti
         }
         pool.setTile (idx, analyzeTile (stem, t), true);   // este bloque pasa a salir de la IA
         ++done;
+        if (tilesDone != nullptr) *tilesDone = done;
         onSnapshot (snapshot (pool));
     }
     return true;

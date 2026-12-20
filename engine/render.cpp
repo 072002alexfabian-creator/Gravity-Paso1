@@ -184,7 +184,7 @@ AudioBuf renderShot(const AudioBuf& base, const ShotParams& p) {
     }
     soundFilter(o, p.soundType);
     if (p.tailClean) {
-        enforceDecay(o, p.maxDecayDbPerMs);
+        enforceDecay(o, p.soundType == 0 ? p.maxDecayDbPerMs * 0.4f : p.maxDecayDbPerMs);   // el bombo puede sostener mas su cuerpo grave
         size_t len = tailLength(o);
         if (len < n) {   // el final tambien cae en un cruce por cero (hasta 2 ms antes)
             const size_t back = std::min<size_t>(len, (size_t)(0.002 * o.sr));

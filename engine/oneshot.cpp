@@ -352,6 +352,16 @@ std::vector<DrumHit> analyzeDrumHits(const AudioBuf& stem, double offsetSec) {
         d.tail = tail;
         d.clean = 0.30f * fitBest + 0.20f * d.pre + 0.20f * d.free + 0.20f * d.tail;   // el nivel se suma al final
 
+        // bombo: peso y limpieza del cuerpo medidos DESPUES del clic (15 ms), donde ya solo deberia haber grave
+        if (d.type == 0) {
+            const Spec post = spectrumOf(m, s + (long)(0.015 * sr), sr);
+            const float sub = post.band[0];                                   // 30-90 Hz
+            const float hi = post.band[3] + post.band[4] + post.band[5];      // > 400 Hz: platillos, restos de otros instrumentos
+            const float weight = sat((sub - 0.30f) / 0.40f);
+            const float bleed = sat((hi - 0.10f) / 0.30f);
+            d.heft = 0.6f * weight + 0.4f * (1.f - bleed);
+        }
+
         // corte
         if (d.type >= 0) {
             long L = (long)(std::min(freeMs, maxMs[d.type]) * sr / 1000.0);
@@ -375,7 +385,10 @@ std::vector<DrumHit> analyzeDrumHits(const AudioBuf& stem, double offsetSec) {
         for (auto& d : hits) {
             const float dbRel = dsp::linToDb(peaks[k++] / p95);
             d.level = sat(1.f + dbRel / 12.f);
-            d.clean += 0.10f * d.level;
+            if (d.type == 0)   // bombo: el peso y la ausencia de ruido de agudos cuentan 20 % (se quita un poco a cada otro termino)
+                d.clean = 0.25f * d.fit[0] + 0.15f * d.pre + 0.15f * d.free + 0.15f * d.tail + 0.10f * d.level + 0.20f * d.heft;
+            else
+                d.clean += 0.10f * d.level;
             d.clean = sat(d.clean);
         }
     }

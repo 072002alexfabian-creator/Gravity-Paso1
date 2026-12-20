@@ -159,8 +159,9 @@ int HitPool::tilesAi() const {
 int HitPool::found(int type) const {
     std::lock_guard<std::mutex> lk(mu_);
     int n = 0;
+    const bool aiOnly = aiOnlyLocked();
     for (const auto& t : tiles_)
-        if (const Layer* l = active(t))
+        if (const Layer* l = active(t, aiOnly))
             for (const auto& h : l->hits) if (h.type == type) ++n;
     return n;
 }
@@ -169,8 +170,9 @@ std::vector<DrumHit> HitPool::best(int type, int n) const {
     std::vector<DrumHit> all;
     {
         std::lock_guard<std::mutex> lk(mu_);
+        const bool aiOnly = aiOnlyLocked();
         for (const auto& t : tiles_)
-            if (const Layer* l = active(t))
+            if (const Layer* l = active(t, aiOnly))
                 for (const auto& h : l->hits)
                     if (h.type == type && !h.shot.empty()) all.push_back(h);
     }

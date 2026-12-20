@@ -17,6 +17,8 @@ juce::String GravityProcessor::typeName (int t) { return kNames[juce::jlimit (0,
 // ======================================================================= trabajo en segundo plano
 // Cancion completa: decodificar -> bloques (los de mas percusion primero) -> fase clasica en un ThreadPool ->
 // (si hay IA de verdad) fase HT-Demucs bloque a bloque. Cada bloque terminado mejora los candidatos en pantalla.
+constexpr int kAiMaxTiles = 12;   // bloques que procesa la IA (los de mas percusion): el resto queda en modo clasico
+
 class GravityProcessor::Worker : public juce::Thread
 {
 public:
@@ -154,6 +156,7 @@ private:
         double cachedBpm = 0;
         const auto keyAi = AudioAnalyzer::cacheKey (file, true), keyFast = AudioAnalyzer::cacheKey (file, false);
         if (ai && AudioAnalyzer::loadCache (keyAi, cached, &cachedBpm)) { setBpm (cachedBpm); show (fromSlots (cached, true), false, Mode::AiDone); return; }
+        if (ai && AudioAnalyzer::loadCache (keyAi + "p", cached, &cachedBpm)) { setBpm (cachedBpm); show (fromSlots (cached, true), false, Mode::AiPartial); return; }
         const bool haveFast = AudioAnalyzer::loadCache (keyFast, cached, &cachedBpm);
         if (haveFast) setBpm (cachedBpm);
         if (haveFast && ! ai) { show (fromSlots (cached, false), false, classicMode, classicInfo); return; }
@@ -202,12 +205,15 @@ private:
 
         // 4) IA: HT-Demucs solo en el stem de bateria, bloque a bloque; cada bloque listo reemplaza al clasico
         juce::String note;
-        const bool okAi = AudioAnalyzer::analyzeAi (song, tiles, order, pool, stop, prog, [&] (const Snap& s) { show (s, true, Mode::AiRunning); }, note);
+        // presupuesto: los kAiMaxTiles bloques con mas percusion (unos 80 s de cancion); si la cancion es mas corta, entera
+        int aiDone = 0;
+        const bool okAi = AudioAnalyzer::analyzeAi (song, tiles, order, pool, stop, prog, [&] (const Snap& s) { show (s, true, Mode::AiRunning); }, note, kAiMaxTiles, &aiDone);
         if (okAi)
         {
+            const bool partial = aiDone < (int) tiles.size();
             const Snap aiSnap = AudioAnalyzer::snapshot (pool);
-            AudioAnalyzer::saveCache (keyAi, aiSnap.slots, bpmShown);
-            show (aiSnap, false, Mode::AiDone);
+            AudioAnalyzer::saveCache (partial ? keyAi + "p" : keyAi, aiSnap.slots, bpmShown);
+            show (aiSnap, false, partial ? Mode::AiPartial : Mode::AiDone);
             return;
         }
         pool.dropAi();   // a medias no cuenta como IA: vuelven los candidatos clasicos, rotulados como tales

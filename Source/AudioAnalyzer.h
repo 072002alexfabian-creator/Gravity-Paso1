@@ -49,7 +49,8 @@ public:
 
     // Fase 2: HT-Demucs (solo el stem de bateria), un bloque cada vez. false = cancelado o fallo ('note' dice por que).
     static bool analyzeAi (const gravity::AudioBuf& song, const std::vector<gravity::Tile>& tiles, const std::vector<int>& order,
-                           gravity::HitPool& pool, const Cancel&, const Progress&, const OnSnapshot&, juce::String& note);
+                           gravity::HitPool& pool, const Cancel&, const Progress&, const OnSnapshot&, juce::String& note,
+                           int maxTiles = 1 << 20, int* tilesDone = nullptr);
 
     static Snapshot snapshot (const gravity::HitPool&);
 

@@ -22,7 +22,8 @@ public:
         NoModel,     // hay runtime pero falta (o esta incompleto) el modelo .onnx local: clasica; el pie dice cual falta
         AiQueued,    // la IA esta pedida y disponible, pero aun no empezo: se analiza la cancion con la via clasica
         AiRunning,   // la IA esta aislando bloques; los que aun no pasaron por ella siguen siendo clasicos
-        AiDone,      // candidatos aislados por HT-Demucs
+        AiDone,      // candidatos aislados por HT-Demucs (toda la cancion)
+        AiPartial,   // HT-Demucs solo en los bloques con mas percusion; el resto, clasico
         AiFailed     // la IA fallo o falta el modelo (el motivo va en aiError): clasica
     };
 
