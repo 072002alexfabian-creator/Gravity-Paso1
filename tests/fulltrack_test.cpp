@@ -78,7 +78,7 @@ int main(int argc, char** argv) {
         int i = 0;
         for (auto& h : best) {
             ++i;
-            std::printf("  #%d t=%6.2fs clean=%.2f pureza=%.2f fit=%.2f dur=%.0f ms\n", i, h.timeSec, h.clean, h.purity, h.fit[t], 1000.0 * h.shot.seconds());
+            std::printf("  #%d t=%6.2fs clean=%.2f pureza=%.2f fit=%.2f dur=%.0f ms  de %d golpes\n", i, h.timeSec, h.clean, h.purity, h.fit[t], 1000.0 * h.shot.seconds(), h.merged);
             writeWav24(std::string(argv[2]) + "/F_" + names[t] + "_0" + std::to_string(i) + ".wav", h.shot);
         }
     }

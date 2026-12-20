@@ -28,6 +28,7 @@ struct DrumHit {
     float purity = 1;          // 0..1: cuanto del audio de la MEZCLA original en ese instante es el golpe (1 = suena casi solo)
     float heft = 0;            // solo kicks: peso (subgrave 30-90 Hz tras el clic) y poco ruido de agudos tras el clic (0..1)
     int bursts = 0;            // rafagas de energia en la banda media (aplauso)
+    int merged = 1;            // de cuantos golpes iguales sale este one-shot (1 = un solo golpe, sin consolidar)
     AudioBuf shot;             // audio cortado (estereo); solo se rellena en golpes reconocidos
 };
 

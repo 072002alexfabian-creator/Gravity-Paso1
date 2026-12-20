@@ -89,3 +89,15 @@ Pie del plugin y rótulo de la onda indican el modo real:
 - **Tope de tiempo real**: `analyzeAi` para tras `kAiBudgetSec` (18 s de IA, minimo 2 bloques) y como mucho `kAiMaxTiles = 6` bloques. La parada temprana exige 5 candidatos de IA por tipo con limpieza >= 0.55 tras 3 bloques. Lo no cubierto queda en modo clasico (etiqueta "IA PARCIAL").
 - **Rescate de graves (`rescueLowEnd`, `analyzeTileClassic`)**: el HPSS manda al canal armonico el cuerpo tonal del bombo; en 3 de 6 canciones de prueba (Feid, LE SSERAFIM, ATEEZ) el stem percusivo no tenia kicks. Se detectan ataques de grave (< 150 Hz, subida >= 5 dB en 9 ms) y se devuelve al stem la banda grave solo ~220 ms alrededor de cada uno. Ese stem se usa **solo para kicks**; snare y clap salen del stem original (usarlo para todo hundia los snares).
 - Resultados (clasico, 2 hilos, ~28x tiempo real): 8 canciones, 5 candidatos por tipo en todas salvo snares en baladas (Justin Bieber: 7 snares detectados, 3 elegidos).
+
+## Consolidacion de golpes iguales (promediado coherente)
+
+Las herramientas publicas de este tipo describen el resultado como "limpiado a partir de N golpes" y "agrupa cada golpe por sonido". La idea (tecnica publica de promediado coherente): en musica hecha con samples el mismo kick/snare/clap se repite identico muchas veces y lo que suena encima (voz, bajo, hi-hat) cambia en cada golpe.
+
+`consolidateInto` (engine/fulltrack.cpp), al elegir los 5 de cada pestana:
+1. busca en el pool los golpes del mismo tipo con firma espectral parecida (L1 de 6 bandas <= 0.30);
+2. los alinea con el elegido (correlacion normalizada en los primeros 80 ms, +-4 ms) y exige correlacion >= 0.90 (si no es el mismo sonido no se mezcla);
+3. iguala niveles por minimos cuadrados y toma la MEDIANA muestra a muestra (estereo, por canal);
+4. si no hay al menos 2 golpes iguales ademas del elegido, devuelve el golpe tal cual; donde quedan menos de 3 muestras (cola) se deja el original.
+
+Coste: ~0.05 s por llamada a `best`. Medido en 4 canciones, la cola 100-250 ms cambia 0-1 dB (la seleccion ya descartaba los sucios); la ventaja esperable es contra interferencias que no se repiten (voz, bajo): no medida con IA en este entorno. `DrumHit::merged` dice de cuantos golpes sale cada one-shot.

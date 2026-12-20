@@ -367,6 +367,79 @@ int HitPool::found(int type) const {
     return n;
 }
 
+// Consolidacion (tecnica publica de promediado coherente): en una cancion hecha con samples el mismo kick/snare/clap se repite decenas de
+// veces identico, y lo que suena encima (voz, bajo, hi-hat, reverb de otra nota) cambia en cada golpe. Se buscan los golpes que SUENAN IGUAL
+// que el elegido (firma espectral parecida y forma de onda casi identica tras alinear), se alinean al milisegundo y se toma, muestra a muestra,
+// la MEDIANA: lo que se repite se queda, lo que no se repite desaparece. Si no hay al menos 3 golpes realmente iguales, se devuelve el golpe tal cual.
+static int consolidateInto(DrumHit& pick, const std::vector<DrumHit>& all) {
+#ifdef GRAVITY_NO_MERGE
+    (void)pick; (void)all; return 1;   // solo para pruebas A/B
+#endif
+    const AudioBuf& P = pick.shot;
+    const size_t n = P.size();
+    const double sr = (double)P.sr;
+    const size_t A = std::min(n, (size_t)(0.080 * sr));   // tramo para alinear y comparar: primeros 80 ms
+    if (A < 1024 || n == 0) return 1;
+    const int maxLag = (int)(0.004 * sr);
+    std::vector<float> pm(n);
+    for (size_t i = 0; i < n; ++i) pm[i] = 0.5f * (P.l[i] + P.r[i]);
+    double pe = 1e-12; for (size_t i = 0; i < A; ++i) pe += (double)pm[i] * pm[i];
+    const auto sp = signatureOf(P);
+
+    struct Mem { const DrumHit* h; int lag; float gain; float dist; };
+    std::vector<Mem> mem;
+    for (const auto& h : all) {
+        if (&h == &pick || h.shot.empty() || h.shot.sr != P.sr || std::fabs(h.timeSec - pick.timeSec) < 0.050) continue;
+        const auto sh = signatureOf(h.shot);
+        float d = 0; for (int k = 0; k < 6; ++k) d += std::fabs(sh[k] - sp[k]);
+        if (d > 0.30f) continue;
+        mem.push_back({&h, 0, 1.f, d});
+    }
+    std::sort(mem.begin(), mem.end(), [](const Mem& a, const Mem& b) { return a.dist < b.dist; });
+    if (mem.size() > 40) mem.resize(40);
+
+    std::vector<Mem> ok;
+    std::vector<float> mm;
+    for (auto& m : mem) {
+        const AudioBuf& M = m.h->shot;
+        const size_t mn = M.size();
+        mm.resize(mn);
+        for (size_t i = 0; i < mn; ++i) mm[i] = 0.5f * (M.l[i] + M.r[i]);
+        double best = -2; int bl = 0; float gain = 1.f;
+        for (int lag = -maxLag; lag <= maxLag; ++lag) {   // muestra i del miembro = muestra i+lag del elegido
+            double xy = 0, yy = 1e-12;
+            for (size_t i = 0; i < A; ++i) {
+                const long j = (long)i + lag;
+                if (j < 0 || (size_t)j >= mn) continue;
+                xy += (double)pm[i] * mm[(size_t)j]; yy += (double)mm[(size_t)j] * mm[(size_t)j];
+            }
+            const double c = xy / std::sqrt(pe * yy);
+            if (c > best) { best = c; bl = lag; gain = (float)std::max(0.4, std::min(2.5, xy / yy)); }
+        }
+        if (best < 0.90) continue;   // no es el mismo sonido: no se mezcla
+        m.lag = bl; m.gain = gain;
+        ok.push_back(m);
+        if (ok.size() >= 24) break;
+    }
+    if (ok.size() < 2) return 1;   // elegido + 2 iguales como minimo
+
+    AudioBuf out; out.sr = P.sr; out.resize(n);
+    std::vector<float> vl, vr;
+    for (size_t i = 0; i < n; ++i) {
+        vl.assign(1, P.l[i]); vr.assign(1, P.r[i]);
+        for (const auto& m : ok) {
+            const long j = (long)i + m.lag;
+            if (j < 0 || (size_t)j >= m.h->shot.size()) continue;
+            vl.push_back(m.gain * m.h->shot.l[(size_t)j]); vr.push_back(m.gain * m.h->shot.r[(size_t)j]);
+        }
+        if (vl.size() < 3) { out.l[i] = P.l[i]; out.r[i] = P.r[i]; continue; }   // sin suficientes golpes en esta zona (cola): se deja el original
+        auto med = [](std::vector<float>& v) { std::nth_element(v.begin(), v.begin() + (long)v.size() / 2, v.end()); return v[v.size() / 2]; };
+        out.l[i] = med(vl); out.r[i] = med(vr);
+    }
+    pick.shot = std::move(out);
+    return (int)ok.size() + 1;
+}
+
 std::vector<DrumHit> HitPool::best(int type, int n) const {
     std::vector<DrumHit> all;
     {
@@ -407,6 +480,7 @@ std::vector<DrumHit> HitPool::best(int type, int n) const {
         cand = std::move(kept);
     }
     if ((int)cand.size() > n) cand.resize((size_t)n);
+    for (auto& h : cand) h.merged = consolidateInto(h, all);   // un one-shot sale de todos los golpes iguales, no de uno
     return cand;
 }
 
