@@ -34,6 +34,10 @@ AudioBuf sliceTile(const AudioBuf& song, const Tile& tile);
 // Devuelve solo golpes propios del bloque, de tipo reconocido y con limpieza >= kMinCleanliness.
 std::vector<DrumHit> analyzeTile(const AudioBuf& stem, const Tile& tile);
 
+// Fidelidad: el stem de la IA solo decide QUE es bateria; el sonido sale de la mezcla ORIGINAL.
+// Mascara suave por bin (|stem| / |mezcla|, 0..1) aplicada a la mezcla: conserva el grave, el ataque y la fase reales del tema.
+AudioBuf maskFromMix(const AudioBuf& mix, const AudioBuf& stem);
+
 // ---- tempo -----------------------------------------------------------------
 struct TempoInfo {
     double bpm = 0;          // 0 = no hay pulso claro

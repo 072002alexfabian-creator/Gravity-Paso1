@@ -1,4 +1,5 @@
 #include "fulltrack.h"
+#include "dsp.h"
 
 #include <algorithm>
 #include <cmath>
@@ -34,6 +35,50 @@ AudioBuf sliceTile(const AudioBuf& song, const Tile& tile) {
         seg.r.assign(song.r.begin() + (long)a, song.r.begin() + (long)b);
     }
     return seg;
+}
+
+AudioBuf maskFromMix(const AudioBuf& mix, const AudioBuf& stem) {
+    const size_t n = std::min(mix.l.size(), stem.l.size());
+    AudioBuf out;
+    out.sr = mix.sr;
+    out.l.assign(n, 0.f);
+    out.r.assign(n, 0.f);
+    constexpr int N = 2048, H = 512, B = N / 2 + 1;
+    if (n < (size_t)N) return stem;
+    static const dsp::FFT fft(N);
+    std::vector<float> win(N);
+    for (int i = 0; i < N; ++i) win[i] = 0.5f - 0.5f * std::cos(2.0 * dsp::kPi * i / N);
+    for (int ch = 0; ch < 2; ++ch) {
+        const std::vector<float>& x = ch == 0 ? mix.l : mix.r;
+        const std::vector<float>& s = ch == 0 ? stem.l : stem.r;
+        std::vector<float>& o = ch == 0 ? out.l : out.r;
+        std::vector<dsp::cpx> X(N), S(N);
+        std::vector<float> m(B);
+        for (size_t p = 0; p + N <= n + H; p += H) {
+            for (int i = 0; i < N; ++i) {
+                const size_t k = p + (size_t)i;
+                const float w = win[i];
+                X[i] = dsp::cpx(k < n ? x[k] * w : 0.f, 0.f);
+                S[i] = dsp::cpx(k < n ? s[k] * w : 0.f, 0.f);
+            }
+            fft.forward(X.data());
+            fft.forward(S.data());
+            for (int b = 0; b < B; ++b) m[b] = std::min(1.f, std::abs(S[b]) / (std::abs(X[b]) + 1e-9f));
+            for (int b = 0; b < B; ++b) {   // suavizado en frecuencia: sin "burbujeo" entre bins vecinos
+                const float a = m[b > 0 ? b - 1 : b], c = m[b + 1 < B ? b + 1 : b];
+                X[b] *= 0.25f * a + 0.5f * m[b] + 0.25f * c;
+                if (b > 0 && b < N / 2) X[N - b] = std::conj(X[b]);
+            }
+            X[0] = dsp::cpx(X[0].real(), 0.f);
+            X[N / 2] = dsp::cpx(X[N / 2].real(), 0.f);
+            fft.inverse(X.data());
+            for (int i = 0; i < N; ++i) {
+                const size_t k = p + (size_t)i;
+                if (k < n) o[k] += X[i].real() * 0.5f;   // Hann con salto N/4 suma 2
+            }
+        }
+    }
+    return out;
 }
 
 std::vector<DrumHit> analyzeTile(const AudioBuf& stem, const Tile& tile) {

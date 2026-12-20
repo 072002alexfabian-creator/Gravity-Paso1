@@ -261,7 +261,7 @@ bool AudioAnalyzer::analyzeAi (const AudioBuf& song, const std::vector<Tile>& ti
             note = err;
             return false;
         }
-        pool.setTile (idx, analyzeTile (stem, t), true);   // este bloque pasa a salir de la IA
+        pool.setTile (idx, analyzeTile (maskFromMix (seg, stem), t), true);   // sonido de la mezcla original, guiado por el stem   // este bloque pasa a salir de la IA
         ++done;
         if (tilesDone != nullptr) *tilesDone = done;
         onSnapshot (snapshot (pool));

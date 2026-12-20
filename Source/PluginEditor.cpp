@@ -320,43 +320,27 @@ void GravityEditor::paintWell (juce::Graphics& g, const Skin& s, const GravityPr
         g.setColour (s.handle.withAlpha (0.35f));
         g.drawLine (kWx0, mid, kWx1, mid, 1.5f);
 
-        // contorno suave: una columna cada 1.5 px, picos de 32 muestras, suavizado de 5 puntos y curva continua
-        const int nb = (int) w.pkMax.size();
-        const float step = 1.5f;
-        const int nc = std::max (2, (int) ((kWx1 - kWx0) / step) + 1);
-        std::vector<float> top ((size_t) nc), bot ((size_t) nc);
+        // onda real: una columna por pixel, min/max exactos de las muestras (mezcla mono); linea fina como en los bocetos.
+        // Un kick (grave) se ve como una sinusoide que decae; un snare (ruido) como una franja densa.
+        const int ns = (int) w.buf.size();
+        const int nc = std::max (2, (int) (kWx1 - kWx0));
+        juce::Path wave;
         for (int c = 0; c < nc; ++c)
         {
-            const float x0 = kWx0 + (float) c * step;
-            const int b0 = juce::jlimit (0, nb - 1, (int) ((x0 - kWx0) / (kWx1 - kWx0) * (float) nb));
-            const int b1 = juce::jlimit (b0, nb - 1, (int) ((x0 + step - kWx0) / (kWx1 - kWx0) * (float) nb));
+            const int i0 = (int) ((long long) c * ns / nc), i1 = std::max (i0 + 1, (int) ((long long) (c + 1) * ns / nc));
             float hi = -1e9f, lo = 1e9f;
-            for (int b = b0; b <= b1; ++b) { hi = std::max (hi, w.pkMax[(size_t) b]); lo = std::min (lo, w.pkMin[(size_t) b]); }
-            top[(size_t) c] = std::max (0.f, hi) / pk;      // la parte de arriba nunca baja de la linea central
-            bot[(size_t) c] = std::min (0.f, lo) / pk;
-        }
-        auto smooth = [nc] (std::vector<float>& v)
-        {
-            static const float k[5] = { 0.1f, 0.2f, 0.4f, 0.2f, 0.1f };
-            std::vector<float> o (v.size());
-            for (int c = 0; c < nc; ++c)
+            for (int i = i0; i < std::min (i1 + 1, ns); ++i)   // +1: la columna comparte la muestra del borde y la linea no se corta
             {
-                float a = 0.f;
-                for (int t = -2; t <= 2; ++t) a += k[t + 2] * v[(size_t) juce::jlimit (0, nc - 1, c + t)];
-                o[(size_t) c] = a;
+                const float m = 0.5f * (w.buf.l[(size_t) i] + w.buf.r[(size_t) i]);
+                hi = std::max (hi, m); lo = std::min (lo, m);
             }
-            v = o;
-        };
-        smooth (top); smooth (bot);
-        // una sola linea que oscila (como el boceto): en cada columna, el extremo de mayor magnitud con su signo
-        std::vector<float> line ((size_t) nc);
-        for (int c = 0; c < nc; ++c) line[(size_t) c] = top[(size_t) c] >= -bot[(size_t) c] ? top[(size_t) c] : bot[(size_t) c];
-        smooth (line);
-        juce::Path wave;
-        wave.startNewSubPath (kWx0, mid - line[0] * amp);
-        for (int c = 1; c < nc; ++c) wave.lineTo (kWx0 + (float) c * step, mid - line[(size_t) c] * amp);
+            const float x = kWx0 + (float) c;
+            const float yh = mid - hi / pk * amp, yl = mid - lo / pk * amp;
+            if (c == 0) wave.startNewSubPath (x, yh); else wave.lineTo (x, yh);
+            if (yl - yh > 0.6f) wave.lineTo (x + 0.5f, yl);
+        }
         g.setColour (s.wave);
-        g.strokePath (wave.createPathWithRoundedCorners (6.f), juce::PathStrokeType (3.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.strokePath (wave, juce::PathStrokeType (1.9f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
         // lo que queda fuera del recorte se atenua
         const float xs = xOf (v.marks.start, w), xf = xOf (v.marks.fadeStart, w), xe = xOf (v.marks.end, w);
