@@ -28,6 +28,7 @@ int main(int argc, char** argv) {
         std::printf("  tramo %.1f s: %zu golpes\n", w.first, hits.size());
         for (auto& h : hits) all.push_back(std::move(h));
     }
+    if (getenv("DUMP")) for (auto& h : all) std::printf("  t=%.2f type=%d fit %.2f %.2f %.2f  kick %.2f body %.2f noise %.2f bursts %d\n", h.timeSec, h.type, h.fit[0], h.fit[1], h.fit[2], h.skick, h.sbody, h.snoise, h.bursts);
     int typed[4] = {0, 0, 0, 0};
     for (auto& h : all) typed[h.type < 0 ? 3 : h.type]++;
     std::printf("total %zu golpes: kick %d, snare %d, clap %d, sin tipo %d\n", all.size(), typed[0], typed[1], typed[2], typed[3]);

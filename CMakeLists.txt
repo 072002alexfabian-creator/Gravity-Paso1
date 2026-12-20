@@ -45,7 +45,7 @@ if(GRAVITY_BUILD_PLUGIN)
         COPY_PLUGIN_AFTER_BUILD FALSE)
 
     target_sources(Gravity PRIVATE
-        Source/Common.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/AiDrums.cpp)
+        Source/Common.cpp Source/AudioAnalyzer.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/AiDrums.cpp)
 
     # Fuentes graffiti: assets/fonts/TitanOne.ttf y LilitaOne.ttf (el CI las descarga)
     set(_fonts ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/TitanOne.ttf ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/LilitaOne.ttf)

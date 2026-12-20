@@ -15,6 +15,7 @@ struct DrumHit {
     float clean = 0;           // limpieza global (0..1)
     float pre = 0, free = 0, tail = 0, level = 0;   // componentes de la limpieza (0..1)
     double freeMs = 0;         // ventana libre hasta el siguiente golpe
+    float sbody = 0, snoise = 0, skick = 0;   // fracciones espectrales (diagnostico)
     int bursts = 0;            // rafagas de energia en la banda media (aplauso)
     AudioBuf shot;             // audio cortado (estereo); solo se rellena en golpes reconocidos
 };

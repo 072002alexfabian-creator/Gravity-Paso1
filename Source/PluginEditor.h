@@ -28,7 +28,7 @@ private:
     {
         juce::Colour bg, ink, text, well, wave, handle, tabOff, tabOffText, footBg, footText, skinBg, skinFg, track, logoB, dash;
     };
-    enum class Hit { None, Skin, Tab0, Tab1, Tab2, Prev, Next, Clean, Export, Drop, Well, Start, Fade, End, AiPill };
+    enum class Hit { None, Skin, Tab0, Tab1, Tab2, Prev, Next, Clean, Export, Drop, Well, Start, Fade, End, AiPill, Cancel };
 
     void timerCallback() override;
     Skin makeSkin (bool dark) const;

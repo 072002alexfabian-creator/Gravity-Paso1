@@ -111,7 +111,7 @@ GravityEditor::Skin GravityEditor::makeSkin (bool dark) const
     {
         s.bg = kDark; s.text = kPaper; s.well = kPaper; s.wave = kInk; s.handle = kInk;
         s.tabOff = kSlate; s.tabOffText = kPaper; s.footBg = kPaper; s.footText = kInk;
-        s.skinBg = kPaper; s.skinFg = kInk; s.track = kSlate; s.logoB = kDark;
+        s.skinBg = kPaper; s.skinFg = kInk; s.track = kSlate; s.logoB = kPaper;
     }
     return s;
 }
@@ -151,6 +151,7 @@ GravityEditor::Hit GravityEditor::hitTest (juce::Point<float> p, const GravityPr
         if (rNext().contains (p)) return Hit::Next;
         if (rTrack().expanded (8.f, 12.f).contains (p)) return Hit::Clean;
         if (rExport().contains (p)) return Hit::Export;
+        if (v.refining && juce::Rectangle<float> (rWell().getCentreX() - 140.f, rWell().getY() + 4.f, 280.f, 20.f).contains (p)) return Hit::Cancel;
         const auto& m = v.marks;
         const auto& w = *v.wave;
         const float xs = xOf (m.start, w), xf = xOf (m.fadeStart, w), xe = xOf (m.end, w);
@@ -200,6 +201,8 @@ void GravityEditor::paintHeader (juce::Graphics& g, const Skin& s, const Gravity
     for (int i = 0; i < word.length(); ++i)
     {
         const auto ch = word.substring (i, i + 1);
+        if (v.dark)   // sobre fondo oscuro el contorno negro no se ve: se le añade un aro claro por fuera
+            strokedText (g, ch, f, x, 46.f, kInk, kPaper, 10.f);
         strokedText (g, ch, f, x, 46.f, i % 2 == 0 ? kLime : s.logoB, kInk, 5.f);
         x += textWidth (f, ch) + 2.f;
     }
@@ -353,7 +356,11 @@ void GravityEditor::paintWell (juce::Graphics& g, const Skin& s, const GravityPr
             g.drawEllipse (hx - 6.f, kWy0 - 6.f, 12.f, 12.f, 2.f);
         }
 
-        pill (g, Rc (r.getCentreX() - 118.f, r.getY() + 5.f, 236.f, 18.f), juce::Colours::transparentBlack, s.handle, 2.f, U8 ("ARRASTRA LA ONDA A LA PLAYLIST"), 10.f, s.handle);
+        if (v.refining)   // la IA sigue aislando: progreso visible y cancelable con un clic
+            pill (g, Rc (r.getCentreX() - 140.f, r.getY() + 4.f, 280.f, 20.f), kLime, kInk, 2.f,
+                  U8 ("AISLANDO BATERÍA ") + juce::String ((int) std::round (v.progress * 100.f)) + U8 (" % · CLIC PARA CANCELAR"), 10.f, kInk);
+        else
+            pill (g, Rc (r.getCentreX() - 118.f, r.getY() + 5.f, 236.f, 18.f), juce::Colours::transparentBlack, s.handle, 2.f, U8 ("ARRASTRA LA ONDA A LA PLAYLIST"), 10.f, s.handle);
         pill (g, Rc (r.getX() + 8.f, r.getBottom() - 25.f, 176.f, 18.f), kLime, kInk, 2.f, U8 ("LIMPIADO DE ") + juce::String (v.found[v.tab]) + " GOLPES", 10.f, kInk);
         pill (g, Rc (r.getRight() - 78.f, r.getBottom() - 25.f, 70.f, 18.f), kLime, kInk, 2.f, juce::String ((int) std::round (v.shotMs)) + " ms", 10.f, kInk);
     }
@@ -500,6 +507,7 @@ void GravityEditor::mouseDown (const juce::MouseEvent& e)
         case Hit::Prev: proc.stepCand (-1); break;
         case Hit::Next: proc.stepCand (+1); break;
         case Hit::Clean: setCleanFromX (p.x); break;
+        case Hit::Cancel: proc.cancelWork(); break;
         case Hit::Drop:
             if (v.status == GravityProcessor::Status::Working) proc.cancelWork();
             else chooseFile();

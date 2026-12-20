@@ -17,7 +17,9 @@ public:
     struct View
     {
         Status status = Status::Empty;
+    bool refining = false;
         float progress = 0;
+        bool refining = false;   // la IA sigue aislando en segundo plano (ya hay candidatos de la via rapida)
         juce::String text;       // lo que esta haciendo / el error
         juce::String song;
         int tab = 0;
@@ -81,6 +83,7 @@ private:
     float clean = 1.0f;
     bool dark = false, aiWanted = true;
     Status status = Status::Empty;
+    bool refining = false;
     float progress = 0;
     juce::String text, songName;
     gravity::AudioBuf lastOut;          // el golpe terminado (lo que se exporta)

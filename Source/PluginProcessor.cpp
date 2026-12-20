@@ -1,6 +1,7 @@
 #include "PluginProcessor.h"
 
 #include "AiDrums.h"
+#include "AudioAnalyzer.h"
 #include "PluginEditor.h"
 #include "../engine/internal.h"
 #include "../engine/oneshot.h"
@@ -23,15 +24,13 @@ public:
         try
         {
             work();
-            if (threadShouldExit())
-            {
-                const juce::ScopedLock sl (proc.lock);
-                if (proc.status == Status::Working) { proc.status = Status::Empty; proc.text = {}; }
-                proc.notify();
-            }
+            const juce::ScopedLock sl (proc.lock);
+            if (proc.status == Status::Working) { proc.status = Status::Empty; proc.text = {}; }   // cancelado antes de tener resultados
+            proc.refining = false;
         }
         catch (const std::exception& e) { fail (juce::String ("Error: ") + e.what()); }
         catch (...) { fail ("Error inesperado al analizar la cancion."); }
+        proc.notify();
     }
 
 private:
@@ -39,6 +38,7 @@ private:
     juce::File file;
     bool useAi;
 
+    bool cancelled() const { return threadShouldExit(); }
     void set (float prog, const juce::String& txt)
     {
         {
@@ -50,55 +50,29 @@ private:
     }
     void fail (const juce::String& msg)
     {
+        const juce::ScopedLock sl (proc.lock);
+        proc.status = Status::Error;
+        proc.refining = false;
+        proc.text = msg;
+    }
+    static int total (const std::array<Slot, 3>& s) { return (int) (s[0].c.size() + s[1].c.size() + s[2].c.size()); }
+
+    // pone los candidatos en pantalla conservando la pestana y, si se puede, el golpe elegido
+    void publish (std::array<Slot, 3> fresh, bool refining, const juce::String& note)
+    {
         {
             const juce::ScopedLock sl (proc.lock);
-            proc.status = Status::Error;
-            proc.text = msg;
+            for (int t = 0; t < 3; ++t) fresh[(size_t) t].cur = std::min (proc.slots[(size_t) t].cur, std::max (0, (int) fresh[(size_t) t].c.size() - 1));
+            proc.slots = std::move (fresh);
+            if (proc.slots[(size_t) proc.tab].c.empty())
+                for (int t = 0; t < 3; ++t) if (! proc.slots[(size_t) t].c.empty()) { proc.tab = t; break; }
+            proc.status = total (proc.slots) > 0 ? Status::Ready : Status::Error;
+            proc.refining = refining;
+            proc.progress = 0.1f;
+            proc.text = total (proc.slots) > 0 ? note : juce::String::fromUTF8 ("No encontré golpes limpios de batería en esta canción.");
         }
+        proc.publishClip();
         proc.notify();
-    }
-
-    bool decode (AudioBuf& song)
-    {
-        juce::AudioFormatManager fm;
-        fm.registerBasicFormats();
-        std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (file));
-        if (rd == nullptr || rd->lengthInSamples <= 0)
-        {
-            fail ("No pude leer el archivo. Usa WAV, MP3 o FLAC.");
-            return false;
-        }
-        const juce::int64 n = rd->lengthInSamples;
-        juce::AudioBuffer<float> in ((int) std::max<unsigned> (2, rd->numChannels), (int) n);
-        const int chunk = 1 << 18;
-        for (juce::int64 pos = 0; pos < n; pos += chunk)
-        {
-            if (threadShouldExit()) return false;
-            const int c = (int) std::min<juce::int64> (chunk, n - pos);
-            juce::AudioBuffer<float> tmp (in.getNumChannels(), c);
-            rd->read (&tmp, 0, c, pos, true, true);
-            if (rd->numChannels < 2) tmp.copyFrom (1, 0, tmp, 0, 0, c);
-            for (int ch = 0; ch < in.getNumChannels(); ++ch) in.copyFrom (ch, (int) pos, tmp, ch, 0, c);
-            set (0.08f * (float) pos / (float) n, U8 ("LEYENDO CANCIÓN"));
-        }
-        const double sr = rd->sampleRate;
-        song.sr = 44100;
-        if (std::abs (sr - 44100.0) < 1.0)
-        {
-            song.l.assign (in.getReadPointer (0), in.getReadPointer (0) + n);
-            song.r.assign (in.getReadPointer (1), in.getReadPointer (1) + n);
-        }
-        else
-        {
-            const double ratio = sr / 44100.0;
-            const int nOut = (int) std::ceil ((double) n / ratio);
-            song.l.assign ((size_t) nOut, 0.0f);
-            song.r.assign ((size_t) nOut, 0.0f);
-            juce::LagrangeInterpolator a, b;
-            a.process (ratio, in.getReadPointer (0), song.l.data(), nOut);
-            b.process (ratio, in.getReadPointer (1), song.r.data(), nOut);
-        }
-        return true;
     }
 
     void work()
@@ -106,6 +80,7 @@ private:
         {
             const juce::ScopedLock sl (proc.lock);
             proc.status = Status::Working;
+            proc.refining = false;
             proc.progress = 0;
             proc.text = U8 ("LEYENDO CANCIÓN");
             proc.songName = file.getFileNameWithoutExtension();
@@ -113,81 +88,58 @@ private:
         }
         proc.notify();
 
-        AudioBuf song;
-        if (! decode (song)) return;
-        if (song.seconds() < 1.0) { fail (U8 ("La canción es demasiado corta.")); return; }
+        const auto prog = [this] (float v, const juce::String& t) { set (v, t); };
+        const auto stop = [this] { return cancelled(); };
 
-        const auto wins = chooseDrumWindows (song, 3, 8.0);
-        std::vector<DrumHit> all;
-        juce::String aiNote;
+        // 0) cache por hash del archivo + parametros
         const bool ai = useAi && AiDrums::runtimeAvailable();
-        if (useAi && ! ai) aiNote = "SIN IA";
+        std::array<Slot, 3> cached;
+        const auto keyAi = AudioAnalyzer::cacheKey (file, true), keyFast = AudioAnalyzer::cacheKey (file, false);
+        if (ai && AudioAnalyzer::loadCache (keyAi, cached)) { publish (std::move (cached), false, {}); return; }
+        const bool haveFast = AudioAnalyzer::loadCache (keyFast, cached);
+        if (haveFast && ! ai) { publish (std::move (cached), false, useAi ? "SIN IA" : juce::String()); return; }
 
-        for (size_t w = 0; w < wins.size(); ++w)
+        AudioBuf song;
+        juce::String err;
+        if (! AudioAnalyzer::decode (file, song, stop, prog, err))
         {
-            if (threadShouldExit()) return;
-            const float base = 0.10f + 0.80f * (float) w / (float) wins.size();
-            const float span = 0.80f / (float) wins.size();
-            AudioBuf seg;
-            seg.sr = song.sr;
-            const size_t a = (size_t) (wins[w].first * song.sr), len = (size_t) (wins[w].second * song.sr);
-            const size_t n = std::min (len, song.l.size() > a ? song.l.size() - a : (size_t) 0);
-            seg.l.assign (song.l.begin() + (long) a, song.l.begin() + (long) (a + n));
-            seg.r.assign (song.r.begin() + (long) a, song.r.begin() + (long) (a + n));
-
-            AudioBuf stem;
-            bool got = false;
-            if (ai)
-            {
-                juce::String err;
-                set (base, U8 ("AISLANDO BATERÍA"));
-                got = AiDrums::separate (seg, stem, [&] (float v)
-                {
-                    set (base + span * v, U8 ("AISLANDO BATERÍA ") + juce::String ((int) std::round ((base + span * v) * 100.0f)) + " %");
-                    return ! threadShouldExit();
-                }, err);
-                if (! got) aiNote = U8 ("IA FALLÓ: ") + err;
-            }
-            if (! got)
-            {
-                set (base, U8 ("AISLANDO PERCUSIÓN"));
-                stem = separateHPSS (seg, nullptr).perc;
-            }
-            auto hits = analyzeDrumHits (stem, wins[w].first);
-            for (auto& h : hits) all.push_back (std::move (h));
+            if (! cancelled()) fail (err);
+            return;
         }
-        if (threadShouldExit()) return;
 
-        std::array<Slot, 3> fresh;
-        for (int t = 0; t < 3; ++t)
+        // 1) via rapida: tramo inicial, separacion clasica. Puebla KICK / SNARE / CLAP de inmediato.
+        if (! haveFast)
         {
-            int found = 0;
-            const auto best = pickBest (all, (SoundType) t, 5, &found);
-            fresh[(size_t) t].found = found;
-            for (const auto& h : best)
-            {
-                Cand c;
-                c.raw = std::make_shared<Wave>();
-                c.raw->buf = h.shot;
-                c.raw->build();
-                c.timeSec = h.timeSec;
-                c.score = h.clean;
-                c.m = defaultMarks (*c.raw);
-                fresh[(size_t) t].c.push_back (std::move (c));
-            }
+            set (0.09f, U8 ("AISLANDO PERCUSIÓN"));
+            cached = AudioAnalyzer::fastPass (song, 20.0);
+            if (cancelled()) return;
+            AudioAnalyzer::saveCache (keyFast, cached);
         }
-        const bool empty = fresh[0].c.empty() && fresh[1].c.empty() && fresh[2].c.empty();
+        publish (cached, ai, useAi && ! ai ? juce::String ("SIN IA") : juce::String());
+        if (! ai) return;
+
+        // 2) refinado con IA en segundo plano (cancelable). Si falla o se cancela, se conserva la via rapida.
+        juce::String note;
+        std::array<Slot, 3> refined;
+        const bool ok = AudioAnalyzer::refine (song, refined, stop, [this] (float v, const juce::String& t) { set (v, t); }, note);
+        if (cancelled())
         {
             const juce::ScopedLock sl (proc.lock);
-            proc.slots = std::move (fresh);
-            if (proc.slots[(size_t) proc.tab].c.empty())
-                for (int t = 0; t < 3; ++t) if (! proc.slots[(size_t) t].c.empty()) { proc.tab = t; break; }
-            proc.status = empty ? Status::Error : Status::Ready;
-            proc.progress = 1;
-            proc.text = empty ? juce::String (U8 ("No encontré golpes limpios de batería en esta canción.")) : aiNote;
+            proc.refining = false;
+            proc.text = {};
+            return;
         }
-        proc.publishClip();
-        proc.notify();
+        if (ok)
+        {
+            AudioAnalyzer::saveCache (keyAi, refined);
+            publish (std::move (refined), false, {});
+        }
+        else
+        {
+            const juce::ScopedLock sl (proc.lock);
+            proc.refining = false;
+            proc.text = note;
+        }
     }
 };
 
@@ -222,9 +174,9 @@ void GravityProcessor::loadSong (const juce::File& f)
 {
     {
         const juce::ScopedLock sl (lock);
-        if (status == Status::Working) return;
+        if (status == Status::Working && ! refining) return;   // leyendo / aislando por primera vez
     }
-    worker.reset();
+    worker.reset();   // si seguia refinando con IA, se cancela y se empieza con la nueva cancion
     bool ai;
     { const juce::ScopedLock sl (lock); ai = aiWanted; }
     worker = std::make_unique<Worker> (*this, f, ai);
@@ -240,7 +192,7 @@ GravityProcessor::View GravityProcessor::getView() const
 {
     View v;
     const juce::ScopedLock sl (lock);
-    v.status = status; v.progress = progress; v.text = text; v.song = songName;
+    v.status = status; v.refining = refining; v.progress = progress; v.text = text; v.song = songName;
     v.tab = tab; v.clean = clean; v.dark = dark; v.aiWanted = aiWanted;
     v.aiRuntime = AiDrums::runtimeAvailable();
     for (int t = 0; t < 3; ++t) v.found[t] = slots[(size_t) t].found;

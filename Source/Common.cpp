@@ -59,6 +59,27 @@ Marks defaultMarks (const Wave& w)
     return m;
 }
 
+static void applyFades (AudioBuf& o, int fadeInSamples, juce::int64 fadeOutStart)
+{
+    const size_t n = o.size();
+    const size_t fi = std::min<size_t> ((size_t) std::max (0, fadeInSamples), n / 2);
+    for (size_t i = 0; i < fi; ++i)   // coseno elevado: 1 ms sin clic y sin comerse el ataque
+    {
+        const float g = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * (float) i / (float) fi);
+        o.l[i] *= g;
+        o.r[i] *= g;
+    }
+    const size_t fo0 = (size_t) juce::jlimit<juce::int64> ((juce::int64) fi, (juce::int64) n, fadeOutStart);
+    const size_t fl = n - fo0;
+    for (size_t i = 0; i < fl; ++i)
+    {
+        const float t = (float) (i + 1) / (float) fl;
+        const float g = std::pow (std::max (0.0f, 1.0f - t), 1.6f);
+        o.l[fo0 + i] *= g;
+        o.r[fo0 + i] *= g;
+    }
+}
+
 AudioBuf finishShot (const Wave& w, const Marks& m, float clean, int soundType)
 {
     const juce::int64 n = w.length();
@@ -67,25 +88,55 @@ AudioBuf finishShot (const Wave& w, const Marks& m, float clean, int soundType)
     if (n < 2)
         return out;
 
-    const juce::int64 s = juce::jlimit<juce::int64> (0, n - 2, m.start);
-    const juce::int64 e = juce::jlimit<juce::int64> (s + 1, n, m.end);
+    // corte: inicio y final en cruce por cero (solo se mueve el punto de corte, nunca las muestras)
+    juce::int64 s = snapZero (w.buf, juce::jlimit<juce::int64> (0, n - 2, m.start), 48);
+    juce::int64 e = snapZero (w.buf, juce::jlimit<juce::int64> (s + 1, n, m.end), 48);
+    s = juce::jlimit<juce::int64> (0, n - 2, s);
+    e = juce::jlimit<juce::int64> (s + 2, n, e);
 
-    AudioBuf region;
-    region.sr = w.buf.sr;
-    region.l.assign (w.buf.l.begin() + s, w.buf.l.begin() + e);
-    region.r.assign (w.buf.r.begin() + s, w.buf.r.begin() + e);
+    AudioBuf dry;
+    dry.sr = w.buf.sr;
+    dry.l.assign (w.buf.l.begin() + s, w.buf.l.begin() + e);
+    dry.r.assign (w.buf.r.begin() + s, w.buf.r.begin() + e);
+    const juce::int64 fadeOutStart = juce::jlimit<juce::int64> (s, e, m.fadeStart) - s;
+    const int fadeIn = (int) std::lround (0.001 * dry.sr);   // micro-fade de 1 ms
 
-    const double len = (double) (e - s);
+    clean = juce::jlimit (0.0f, 1.0f, clean);
+    if (clean <= 0.001f)   // CLEAN 0 %: el audio original, solo recortado y con los fundidos; sin filtros, sin fase tocada, sin ganancia
+    {
+        applyFades (dry, fadeIn, fadeOutStart);
+        return dry;
+    }
+
+    // CLEAN > 0: filtrado del tipo de sonido, caida limpia y puerta espectral sobre el cuerpo y la cola;
+    // los primeros milisegundos (el transitorio) se conservan del original y se mezclan despues.
     ShotParams sp;
     sp.soundType = soundType;
-    sp.clean = juce::jlimit (0.0f, 1.0f, clean);
-    sp.normalize = true;
-    sp.normDb = -1.0f;
-    sp.fadeIn = (float) std::min (0.5, 0.0015 * region.sr / std::max (1.0, len));
-    const juce::int64 fs = juce::jlimit<juce::int64> (s, e, m.fadeStart);
-    sp.fadeOut = (float) juce::jlimit (0.02, 1.0, (double) (e - fs) / std::max (1.0, len));
-    sp.fadeCurve = 0.6f;
-    return renderShot (region, sp);
+    sp.clean = clean;
+    sp.normalize = false;
+    sp.fadeIn = 0.0f;
+    sp.fadeOut = 0.0f;
+    sp.zeroCross = false;
+    AudioBuf proc = renderShot (dry, sp);
+    const size_t len = std::min (dry.size(), proc.size());
+    out = dry;
+    out.l.resize (len);
+    out.r.resize (len);
+    const double keepMs = 6.0 + 10.0 * (double) (1.0f - clean), rampMs = 12.0;   // a mas CLEAN, antes empieza a actuar la puerta
+    const size_t k0 = (size_t) (keepMs * 0.001 * dry.sr), kr = (size_t) (rampMs * 0.001 * dry.sr);
+    for (size_t i = 0; i < len; ++i)
+    {
+        const float wgt = i <= k0 ? 0.0f : (i >= k0 + kr ? 1.0f : (float) (i - k0) / (float) kr);
+        out.l[i] = (1.0f - wgt) * dry.l[i] + wgt * proc.l[i];
+        out.r[i] = (1.0f - wgt) * dry.r[i] + wgt * proc.r[i];
+    }
+    applyFades (out, fadeIn, std::min<juce::int64> (fadeOutStart, (juce::int64) len));
+
+    float pk = 1.0e-9f;
+    for (size_t i = 0; i < len; ++i) pk = std::max ({ pk, std::abs (out.l[i]), std::abs (out.r[i]) });
+    const float g = std::pow (10.0f, -1.0f / 20.0f) / pk;
+    for (size_t i = 0; i < len; ++i) { out.l[i] *= g; out.r[i] *= g; }
+    return out;
 }
 
 std::unique_ptr<Clip> makeClip (const AudioBuf& out, double hostRate)

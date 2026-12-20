@@ -110,6 +110,9 @@ long refineStart(const std::vector<float>& m, long approx, int sr) {
 
 struct Spec {
     float band[6] = {0, 0, 0, 0, 0, 0};   // fracciones de potencia: 30-90, 90-180, 180-400, 400-1500, 1500-5000, 5000-16000 Hz
+    float kick = 0.f;                      // fraccion 40-120 Hz
+    float body = 0.f;                      // fraccion 150-260 Hz (cuerpo de caja)
+    float noise = 0.f;                     // fraccion > 3 kHz (bordona)
     float flat = 0.f;                      // planitud espectral 1-8 kHz (1 = ruido blanco)
     float centroid = 0.f;
 };
@@ -129,19 +132,23 @@ Spec spectrumOf(const std::vector<float>& m, long start, int sr) {
     fft.forward(buf.data());
     double tot = 1e-18, cen = 0.0, logSum = 0.0, linSum = 0.0;
     int nFlat = 0;
-    double bp[6] = {0, 0, 0, 0, 0, 0};
+    double bp[6] = {0, 0, 0, 0, 0, 0}, pk = 0, pb = 0, pn = 0;
     for (int k = 1; k < NF / 2; ++k) {
         const double f = (double)k * sr / NF;
         if (f < 30.0 || f >= 16000.0) continue;
         const double p = (double)std::norm(buf[(size_t)k]);
         tot += p;
         cen += p * f;
+        if (f >= 40.0 && f < 120.0) pk += p;
+        if (f >= 150.0 && f < 260.0) pb += p;
+        if (f >= 3000.0) pn += p;
         for (int b = 0; b < 6; ++b)
             if (f >= edges[b] && f < edges[b + 1]) { bp[b] += p; break; }
         if (f >= 1000.0 && f < 8000.0) { logSum += std::log(p + 1e-12); linSum += p; ++nFlat; }
     }
     for (int b = 0; b < 6; ++b) sp.band[b] = (float)(bp[b] / tot);
     sp.centroid = (float)(cen / tot);
+    sp.kick = (float)(pk / tot); sp.body = (float)(pb / tot); sp.noise = (float)(pn / tot);
     if (nFlat > 0) sp.flat = (float)(std::exp(logSum / nFlat) / (linSum / nFlat + 1e-12));
     return sp;
 }
@@ -186,17 +193,18 @@ int burstsOf(const std::vector<float>& m, long start, int sr) {
 
 float typeFit(const Spec& s, int bursts, int type) {
     const float low = s.band[0] + s.band[1];
-    const float high = s.band[4] + s.band[5];
-    if (type == 0) {   // bombo: casi todo en graves
-        return sat((low - 0.45f) / 0.30f) * sat((0.35f - high) / 0.25f);
+    if (type == 0) {   // bombo: energia dominante 40-120 Hz, casi nada arriba
+        return sat((std::max(s.kick, 0.8f * low) - 0.40f) / 0.25f) * sat((0.30f - s.noise) / 0.25f);
     }
-    if (type == 1) {   // caja: cuerpo medio-grave + ruido agudo, pocas rafagas
-        const float body = s.band[2] + s.band[3];
-        return sat((high - 0.25f) / 0.25f) * sat((body - 0.15f) / 0.15f) * sat((0.40f - low) / 0.25f) * (bursts <= 1 ? 1.0f : 0.6f);
+    if (type == 1) {   // caja: cuerpo 150-260 Hz Y ruido de bordona > 3 kHz, sin subgrave dominante
+        const float tonal = s.flat < 0.05f ? 0.75f : 1.0f;   // armonicos sostenidos (melodia encima) penalizan
+        const float A = sat((s.body - 0.12f) / 0.15f) * sat((s.noise - 0.04f) / 0.08f);   // caja con cuerpo dominante
+        const float B = sat((s.noise - 0.25f) / 0.15f) * sat((s.body - 0.07f) / 0.05f);   // caja con bordona dominante
+        return std::max(A, B) * sat((0.40f - s.kick) / 0.25f) * (bursts <= 3 ? 1.0f : 0.8f) * tonal;
     }
-    // aplauso: banda media-aguda, sin cuerpo grave, varias rafagas
+    // aplauso: 1-5 kHz, poco subgrave, microrafagas en los primeros 30 ms
     const float mid = s.band[3] + s.band[4];
-    return sat((mid - 0.55f) / 0.25f) * sat((0.22f - low) / 0.15f) * sat((0.28f - s.band[2]) / 0.20f) * (bursts >= 2 ? 1.0f : 0.55f);
+    return sat((mid - 0.50f) / 0.25f) * sat((0.12f - s.kick) / 0.10f) * sat((0.10f - s.body) / 0.08f) * (bursts >= 2 ? 1.0f : 0.5f);
 }
 
 }  // namespace
@@ -279,7 +287,8 @@ std::vector<DrumHit> analyzeDrumHits(const AudioBuf& stem, double offsetSec) {
         for (int t = 0; t < 3; ++t) d.fit[t] = typeFit(sp, d.bursts, t);
         int bt = 0;
         for (int t = 1; t < 3; ++t) if (d.fit[t] > d.fit[bt]) bt = t;
-        d.type = d.fit[bt] >= 0.35f ? bt : -1;
+        d.type = d.fit[bt] >= 0.30f ? bt : -1;
+        d.sbody = sp.body; d.snoise = sp.noise; d.skick = sp.kick;
         const float fitBest = d.fit[bt];
 
         // nivel y silencio previo
