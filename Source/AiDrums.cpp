@@ -1,4 +1,5 @@
 #include "AiDrums.h"
+#include <mutex>
 #include <algorithm>
 #include <cmath>
 #include <thread>
@@ -24,6 +25,7 @@ std::unique_ptr<Separator> Separator::open(juce::String& err) {
     err = juce::String::fromUTF8("Este build no trae ONNX Runtime");
     return nullptr;
 }
+std::shared_ptr<Separator> Separator::shared(juce::String& err) { err = juce::String::fromUTF8("Este build no trae ONNX Runtime"); return nullptr; }
 bool Separator::separate(const gravity::AudioBuf&, gravity::AudioBuf&, const std::function<bool(float)>&, juce::String& err) {
     err = "separador no abierto";
     return false;
@@ -117,6 +119,7 @@ juce::String missingInfo() {
 
 // ---------------------------------------------------------------- separador: la sesion del modelo se carga UNA vez
 struct Separator::Impl {
+    std::mutex runMutex;   // dos canciones seguidas no ejecutan el modelo a la vez
     const OrtApi* api = nullptr;
     OrtEnv* env = nullptr;
     OrtSessionOptions* opts = nullptr;
@@ -133,6 +136,18 @@ struct Separator::Impl {
 
 Separator::Separator() : impl(new Impl) {}
 Separator::~Separator() = default;
+
+std::shared_ptr<Separator> Separator::shared(juce::String& err) {
+    static std::mutex mu;
+    static std::shared_ptr<Separator>* inst = new std::shared_ptr<Separator>();   // no se destruye al cerrar: evita cerrar ONNX Runtime durante la descarga de la DLL
+    std::lock_guard<std::mutex> lk(mu);
+    if (!*inst) {
+        std::unique_ptr<Separator> u = open(err);
+        if (!u) return nullptr;
+        *inst = std::shared_ptr<Separator>(u.release());
+    }
+    return *inst;
+}
 
 std::unique_ptr<Separator> Separator::open(juce::String& err) {
     if (status() != Status::Ready) { err = missingInfo(); return nullptr; }
@@ -163,6 +178,7 @@ std::unique_ptr<Separator> Separator::open(juce::String& err) {
 }
 
 bool Separator::separate(const gravity::AudioBuf& in, gravity::AudioBuf& drums, const std::function<bool(float)>& progress, juce::String& err) {
+    std::lock_guard<std::mutex> runLock(impl->runMutex);
     if (in.size() < 4096 || in.sr != 44100) { err = "audio no valido para la IA"; return false; }
     const OrtApi* api = impl->api;
     OrtSession* sess = impl->sess;

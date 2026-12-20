@@ -179,7 +179,7 @@ bool AudioAnalyzer::analyzeClassic (const AudioBuf& song, const std::vector<Tile
         const Tile& t = tiles[(size_t) idx];
         const AudioBuf seg = sliceTile (song, t);
         const AudioBuf stem = separateHPSS (seg, nullptr).perc;   // solo percusion: no se calcula ningun otro stem
-        pool.setTile (idx, analyzeTile (stem, t), false);
+        pool.setTile (idx, analyzeTile (stem, t, &seg), false);
         const int d = ++done;
         std::lock_guard<std::mutex> lk (cbMutex);
         progress ((float) d / (float) total, U8 ("SEPARANDO PERCUSIÓN"));
@@ -223,7 +223,7 @@ bool AudioAnalyzer::analyzeAi (const AudioBuf& song, const std::vector<Tile>& ti
     // 100 % local: si falta el runtime o el modelo, 'note' dice exactamente que archivo falta. Nunca se descarga nada.
     progress (0.0f, U8 ("CARGANDO MODELO"));
     juce::String err;
-    auto sep = AiDrums::Separator::open (err);   // el modelo se carga una sola vez para toda la cancion
+    auto sep = AiDrums::Separator::shared (err);   // el modelo se carga una sola vez por proceso y se reutiliza en cada cancion
     if (sep == nullptr)
     {
         note = err;
@@ -261,7 +261,7 @@ bool AudioAnalyzer::analyzeAi (const AudioBuf& song, const std::vector<Tile>& ti
             note = err;
             return false;
         }
-        pool.setTile (idx, analyzeTile (maskFromMix (seg, stem), t), true);   // sonido de la mezcla original, guiado por el stem   // este bloque pasa a salir de la IA
+        pool.setTile (idx, analyzeTile (maskFromMix (seg, stem), t, &seg), true);   // sonido de la mezcla original, guiado por el stem   // este bloque pasa a salir de la IA
         ++done;
         if (tilesDone != nullptr) *tilesDone = done;
         onSnapshot (snapshot (pool));

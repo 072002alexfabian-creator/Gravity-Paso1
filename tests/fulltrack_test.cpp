@@ -55,7 +55,7 @@ int main(int argc, char** argv) {
     auto doTile = [&](const Tile& t) {
         AudioBuf seg = sliceTile(song, t);
         AudioBuf stem = separateHPSS(seg, nullptr).perc;
-        pool.setTile(t.index, analyzeTile(stem, t), false);
+        pool.setTile(t.index, analyzeTile(stem, t, &seg), false);
     };
 
     const auto t0 = Clock::now();
@@ -78,7 +78,7 @@ int main(int argc, char** argv) {
         int i = 0;
         for (auto& h : best) {
             ++i;
-            std::printf("  #%d t=%6.2fs clean=%.2f fit=%.2f dur=%.0f ms\n", i, h.timeSec, h.clean, h.fit[t], 1000.0 * h.shot.seconds());
+            std::printf("  #%d t=%6.2fs clean=%.2f pureza=%.2f fit=%.2f dur=%.0f ms\n", i, h.timeSec, h.clean, h.purity, h.fit[t], 1000.0 * h.shot.seconds());
             writeWav24(std::string(argv[2]) + "/F_" + names[t] + "_0" + std::to_string(i) + ".wav", h.shot);
         }
     }

@@ -2,6 +2,7 @@
 #include "dsp.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace gravity {
@@ -64,6 +65,11 @@ AudioBuf maskFromMix(const AudioBuf& mix, const AudioBuf& stem) {
             fft.forward(X.data());
             fft.forward(S.data());
             for (int b = 0; b < B; ++b) m[b] = std::min(1.f, std::abs(S[b]) / (std::abs(X[b]) + 1e-9f));
+            {   // grave (bins 1..7 = 20-150 Hz): si en este instante el golpe domina el grave de la mezcla (no es el bajo), pasa el grave ORIGINAL entero
+                double eS = 0, eX = 0;
+                for (int b = 1; b <= 7; ++b) { eS += std::norm(S[b]); eX += std::norm(X[b]); }
+                if (eX > 1e-12 && eS / eX > 0.5) for (int b = 0; b <= 8; ++b) m[b] = 1.f;
+            }
             for (int b = 0; b < B; ++b) {   // suavizado en frecuencia: sin "burbujeo" entre bins vecinos
                 const float a = m[b > 0 ? b - 1 : b], c = m[b + 1 < B ? b + 1 : b];
                 X[b] *= 0.25f * a + 0.5f * m[b] + 0.25f * c;
@@ -81,12 +87,97 @@ AudioBuf maskFromMix(const AudioBuf& mix, const AudioBuf& stem) {
     return out;
 }
 
-std::vector<DrumHit> analyzeTile(const AudioBuf& stem, const Tile& tile) {
+// Fraccion de energia en 6 bandas (30-90, 90-180, 180-400, 400-1500, 1500-5000, 5000-16000 Hz) de los primeros 70 ms del golpe.
+static std::array<float, 6> signatureOf(const AudioBuf& shot) {
+    std::array<float, 6> out{};
+    constexpr int N = 4096;
+    const size_t len = std::min<size_t>(shot.size(), (size_t)(0.070 * shot.sr));
+    if (len < 256) return out;
+    static const dsp::FFT fft(N);
+    std::vector<dsp::cpx> X(N);
+    for (int i = 0; i < N; ++i) {
+        float v = 0.f;
+        if ((size_t)i < len) {
+            const float w = 0.5f - 0.5f * std::cos(2.0 * dsp::kPi * i / (double)len);
+            v = 0.5f * (shot.l[(size_t)i] + shot.r[(size_t)i]) * w;
+        }
+        X[i] = dsp::cpx(v, 0.f);
+    }
+    fft.forward(X.data());
+    static const double edges[7] = {30, 90, 180, 400, 1500, 5000, 16000};
+    double tot = 1e-18, e[6] = {0, 0, 0, 0, 0, 0};
+    for (int b = 1; b < N / 2; ++b) {
+        const double f = (double)b * shot.sr / N;
+        if (f < edges[0] || f >= edges[6]) continue;
+        const double p = std::norm(X[b]);
+        tot += p;
+        for (int k = 0; k < 6; ++k) if (f < edges[k + 1]) { e[k] += p; break; }
+    }
+    for (int k = 0; k < 6; ++k) out[k] = (float)(e[k] / tot);
+    return out;
+}
+
+// Cuanto SOSTIENE el golpe despues de su ataque: potencia media entre 100-250 ms y entre 150-300 ms respecto a la de los primeros 40 ms.
+// Un kick, un snare o un clap limpios caen rapido; si despues sigue habiendo energia (shaker, hi-hat abierto, platillo, otra nota, otro golpe)
+// el sonido no es un one-shot limpio. Devuelve 1 si decae bien y 0 si sostiene demasiado (umbrales medidos en canciones reales).
+static float decayFactor(const AudioBuf& shot, int type) {
+    const double sr = (double)shot.sr;
+    const size_t a1 = (size_t)(0.040 * sr);
+    if (shot.size() < (size_t)(0.120 * sr)) return 1.f;
+    auto power = [&](double t0, double t1) {
+        const size_t i0 = (size_t)(t0 * sr), i1 = std::min(shot.size(), (size_t)(t1 * sr));
+        if (i1 < i0 + (size_t)(0.020 * sr)) return 0.0;
+        double e = 0;
+        for (size_t i = i0; i < i1; ++i) { const double v = 0.5 * (shot.l[i] + shot.r[i]); e += v * v; }
+        return e / (double)(i1 - i0);
+    };
+    double e0 = 1e-12;
+    for (size_t i = 0; i < a1; ++i) { const double v = 0.5 * (shot.l[i] + shot.r[i]); e0 += v * v; }
+    e0 /= (double)a1;
+    const double r = std::max(power(0.100, 0.250), power(0.150, 0.300)) / e0;
+    const double lo = type == 2 ? 0.08 : (type == 0 ? 0.06 : 0.03), width = type == 2 ? 0.06 : (type == 0 ? 0.05 : 0.027);
+    return std::max(0.f, std::min(1.f, (float)((lo - r) / width)));
+}
+
+std::vector<DrumHit> analyzeTile(const AudioBuf& stem, const Tile& tile, const AudioBuf* mix) {
     std::vector<DrumHit> all = analyzeDrumHits(stem, tile.t0);
+    std::vector<float> mixLow, stemLow, mixMono, stemMono;
+    const bool usePurity = mix != nullptr && mix->l.size() >= 4096 && stem.l.size() >= 4096;
+    const size_t n = usePurity ? std::min(mix->l.size(), stem.l.size()) : 0;
+    if (usePurity) {
+        mixMono.resize(n); stemMono.resize(n);
+        for (size_t i = 0; i < n; ++i) {
+            mixMono[i] = 0.5f * (mix->l[i] + mix->r[i]);
+            stemMono[i] = 0.5f * (stem.l[i] + stem.r[i]);
+        }
+        mixLow = mixMono; stemLow = stemMono;
+        const auto bq = dsp::Biquad::design(dsp::Biquad::LowPass, stem.sr, 150.0, 0.0, 0.7071);
+        for (auto* v : {&mixLow, &stemLow}) { dsp::filterZeroPhase(*v, bq); dsp::filterZeroPhase(*v, bq); }
+    }
+    auto energy = [&](const std::vector<float>& v, size_t a0, size_t a1) { double e = 0; for (size_t i = a0; i < a1; ++i) e += (double)v[i] * v[i]; return e; };
+    auto sat = [](float x) { return std::max(0.f, std::min(1.f, x)); };
     std::vector<DrumHit> own;
-    for (auto& h : all)
-        if (h.type >= 0 && h.type <= 2 && h.clean >= kMinCleanliness && !h.shot.empty() && h.timeSec >= tile.own0 && h.timeSec < tile.own1)
-            own.push_back(std::move(h));
+    for (auto& h : all) {
+        if (!(h.type >= 0 && h.type <= 2 && !h.shot.empty() && h.timeSec >= tile.own0 && h.timeSec < tile.own1)) continue;
+        if (usePurity) {
+            const size_t s0 = (size_t)std::max(0.0, (h.timeSec - tile.t0) * stem.sr);
+            const size_t s1 = std::min(n, s0 + (size_t)(0.080 * stem.sr));
+            if (s1 > s0 + 64) {
+                const double rAll = energy(stemMono, s0, s1) / (energy(mixMono, s0, s1) + 1e-12);
+                float pur = sat((float)rAll / 0.40f);   // >= 40 % de la energia de la mezcla = el golpe suena casi solo
+                if (h.type == 0) {   // kick: lo que importa es que el GRAVE de la mezcla sea del kick y no del bajo
+                    const double rLow = energy(stemLow, s0, s1) / (energy(mixLow, s0, s1) + 1e-12);
+                    pur = 0.6f * sat((float)rLow / 0.45f) + 0.4f * pur;
+                }
+                h.purity = pur;
+                h.clean = sat(0.50f * h.clean + 0.50f * pur);   // la pureza decide la mitad de la puntuacion
+                h.clean *= 0.6f + 0.4f * h.fit[h.type];          // un golpe que apenas parece de su tipo (p. ej. una nota de bajo) no gana solo por pureza
+            }
+        }
+        h.clean *= 0.55f + 0.45f * decayFactor(h.shot, h.type);
+        if (h.type != 0) h.clean *= 0.7f + 0.3f * sat(std::min(1.f, (float)h.shot.seconds() / 0.14f));   // un clap o snare cortado a los 60 ms (lo pisa el siguiente golpe) es un chasquido, no un one-shot   // lo que sigue sonando despues del golpe no es un one-shot limpio
+        if (h.clean >= (usePurity ? 0.25f : kMinCleanliness)) own.push_back(std::move(h));
+    }
     return own;
 }
 
@@ -221,7 +312,37 @@ std::vector<DrumHit> HitPool::best(int type, int n) const {
                 for (const auto& h : l->hits)
                     if (h.type == type && !h.shot.empty()) all.push_back(h);
     }
-    return pickBest(all, (SoundType)type, n, nullptr);
+    // consenso: se toman los mejores 3n y se descartan los que no se parecen al resto (otro instrumento colado)
+    std::vector<DrumHit> cand = pickBest(all, (SoundType)type, std::max(n, 3 * n), nullptr);
+    if ((int)cand.size() > n) {
+        std::vector<std::array<float, 6>> sig;
+        for (const auto& h : cand) sig.push_back(signatureOf(h.shot));
+        std::array<float, 6> med{};
+        for (int k = 0; k < 6; ++k) {
+            std::vector<float> v;
+            for (const auto& g : sig) v.push_back(g[k]);
+            std::nth_element(v.begin(), v.begin() + (long)v.size() / 2, v.end());
+            med[k] = v[v.size() / 2];
+        }
+        std::vector<float> dist(cand.size(), 0.f);
+        for (size_t i = 0; i < cand.size(); ++i) for (int k = 0; k < 6; ++k) dist[i] += std::fabs(sig[i][k] - med[k]);
+        std::vector<float> sd = dist;
+        std::nth_element(sd.begin(), sd.begin() + (long)sd.size() / 2, sd.end());
+        const float limit = std::max(0.25f, 2.2f * sd[sd.size() / 2]);
+        std::vector<char> drop(cand.size(), 0);
+        int left = (int)cand.size();
+        for (;;) {   // quita siempre al mas raro mientras sobren candidatos y se pase del limite
+            int worst = -1;
+            for (size_t i = 0; i < cand.size(); ++i) if (!drop[i] && (worst < 0 || dist[i] > dist[(size_t)worst])) worst = (int)i;
+            if (worst < 0 || left <= n || dist[(size_t)worst] <= limit) break;
+            drop[(size_t)worst] = 1; --left;
+        }
+        std::vector<DrumHit> kept;
+        for (size_t i = 0; i < cand.size(); ++i) if (!drop[i]) kept.push_back(std::move(cand[i]));
+        cand = std::move(kept);
+    }
+    if ((int)cand.size() > n) cand.resize((size_t)n);
+    return cand;
 }
 
 }  // namespace gravity

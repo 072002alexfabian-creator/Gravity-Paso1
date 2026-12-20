@@ -30,6 +30,8 @@ public:
     ~Separator();
     // nullptr si falta el runtime o el modelo: 'err' dice cual (nunca intenta descargar).
     static std::unique_ptr<Separator> open(juce::String& err);
+    // El modelo (316 MB) se carga UNA vez por proceso y se reutiliza para cada cancion nueva (sin esperar la carga otra vez).
+    static std::shared_ptr<Separator> shared(juce::String& err);
     // Aisla la bateria de 'in' (44.1 kHz estereo). 'drums' sale con la misma longitud.
     // 'progress' recibe 0..1 y devuelve false para cancelar.
     bool separate(const gravity::AudioBuf& in, gravity::AudioBuf& drums, const std::function<bool(float)>& progress, juce::String& err);

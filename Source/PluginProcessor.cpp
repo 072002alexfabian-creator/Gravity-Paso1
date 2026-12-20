@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include <algorithm>
 
 #include <cmath>
 
@@ -30,6 +31,7 @@ public:
         try
         {
             work();
+            if (stale()) return;
             const juce::ScopedLock sl (proc.lock);
             if (proc.status == Status::Working) { proc.status = Status::Empty; proc.text = {}; }   // cancelado antes de tener resultados
             proc.refining = false;
@@ -48,8 +50,10 @@ private:
     bool useAi;
 
     bool cancelled() const { return threadShouldExit(); }
+    bool stale() const { return proc.activeWorker.load() != this; }   // ya se arrastro otra cancion: este analisis no toca la pantalla
     void set (float prog, const juce::String& label)   // progreso de la fase en curso; la interfaz le anade el " n %"
     {
+        if (stale()) return;
         {
             const juce::ScopedLock sl (proc.lock);
             proc.progress = juce::jlimit (0.0f, 1.0f, prog);
@@ -59,6 +63,7 @@ private:
     }
     void fail (const juce::String& msg)
     {
+        if (stale()) return;
         const juce::ScopedLock sl (proc.lock);
         proc.status = Status::Error;
         proc.refining = false;
@@ -66,6 +71,7 @@ private:
     }
     void setBpm (double b)
     {
+        if (stale()) return;
         { const juce::ScopedLock sl (proc.lock); proc.bpm = b; }
         proc.notify();
     }
@@ -75,6 +81,7 @@ private:
     // eligio o edito un golpe, ese mismo golpe (se reconoce por su segundo en la cancion) aunque el orden cambie.
     void show (const Snap& s, bool refining, Mode mode, const juce::String& err = {})
     {
+        if (stale()) return;
         {
             const juce::ScopedLock sl (proc.lock);
             std::array<Slot, 3> fresh = s.slots;
@@ -128,6 +135,7 @@ private:
 
     void work()
     {
+        if (stale()) return;
         {
             const juce::ScopedLock sl (proc.lock);
             proc.status = Status::Working;
@@ -186,6 +194,7 @@ private:
         {
             if (! haveFast) show (s, true, whileClassic);
         });
+        if (! okClassic && stale()) return;   // se arrastro otra cancion: no se toca la pantalla
         if (! okClassic)   // cancelado: se conserva lo que ya se analizo, rotulado como parcial (cobertura < 100 %)
         {
             if (pool.tilesDone() > 0 && ! haveFast)
@@ -242,7 +251,11 @@ void GravityProcessor::refreshAiStatus()
 GravityProcessor::~GravityProcessor()
 {
     onChanged = nullptr;
+    activeWorker.store (nullptr);
+    if (worker != nullptr) worker->signalThreadShouldExit();
+    for (auto& w : retiredWorkers) w->signalThreadShouldExit();
     worker.reset();
+    retiredWorkers.clear();
     delete pending.exchange (nullptr);
     delete active;
     int s1, n1, s2, n2;
@@ -262,14 +275,20 @@ void GravityProcessor::prepareToPlay (double sr, int)
 
 void GravityProcessor::loadSong (const juce::File& f)
 {
+    // la cancion nueva arranca al instante: la anterior se avisa de que pare y termina sola en segundo plano
+    // (no se espera a que acabe su bloque de IA) y deja de escribir en pantalla.
+    if (worker != nullptr)
     {
-        const juce::ScopedLock sl (lock);
-        if (status == Status::Working && ! refining) return;   // leyendo / aislando por primera vez
+        worker->signalThreadShouldExit();
+        retiredWorkers.push_back (std::move (worker));
     }
-    worker.reset();   // si seguia refinando con IA, se cancela y se empieza con la nueva cancion
+    retiredWorkers.erase (std::remove_if (retiredWorkers.begin(), retiredWorkers.end(),
+                                          [] (const std::unique_ptr<Worker>& w) { return ! w->isThreadRunning(); }),
+                          retiredWorkers.end());
     bool ai;
     { const juce::ScopedLock sl (lock); ai = aiWanted; }
     worker = std::make_unique<Worker> (*this, f, ai);
+    activeWorker.store (worker.get());
     worker->startThread();
 }
 

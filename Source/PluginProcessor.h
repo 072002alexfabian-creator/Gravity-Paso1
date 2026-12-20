@@ -116,6 +116,8 @@ private:
     juce::String text, songName;
     gravity::AudioBuf lastOut;          // el golpe terminado (lo que se exporta)
     std::unique_ptr<Worker> worker;
+    std::vector<std::unique_ptr<Worker>> retiredWorkers;   // analisis de canciones reemplazadas, terminando en segundo plano
+    std::atomic<const void*> activeWorker { nullptr };
 
     // camino del audio sin bloqueos
     std::atomic<gravity::Clip*> pending { nullptr };

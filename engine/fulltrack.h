@@ -32,7 +32,10 @@ AudioBuf sliceTile(const AudioBuf& song, const Tile& tile);
 
 // 'stem' es la bateria aislada (o el residuo percusivo) del tramo sliceTile(song, tile).
 // Devuelve solo golpes propios del bloque, de tipo reconocido y con limpieza >= kMinCleanliness.
-std::vector<DrumHit> analyzeTile(const AudioBuf& stem, const Tile& tile);
+// 'mix' (opcional): la mezcla original del mismo bloque. Con ella cada golpe recibe una pureza = parte de la energia de la mezcla
+// (en los primeros 80 ms, y en el grave para el kick) que pertenece al golpe aislado. Solo se eligen golpes donde la bateria suena
+// casi sola: ahi el golpe aislado es practicamente el sonido original.
+std::vector<DrumHit> analyzeTile(const AudioBuf& stem, const Tile& tile, const AudioBuf* mix = nullptr);
 
 // Fidelidad: el stem de la IA solo decide QUE es bateria; el sonido sale de la mezcla ORIGINAL.
 // Mascara suave por bin (|stem| / |mezcla|, 0..1) aplicada a la mezcla: conserva el grave, el ataque y la fase reales del tema.
