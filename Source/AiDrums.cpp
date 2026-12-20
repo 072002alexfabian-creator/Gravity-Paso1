@@ -13,6 +13,7 @@ namespace AiDrums {
 #if !GRAVITY_HAS_AI
 
 bool runtimeAvailable() { return false; }
+Status status() { return Status::NotCompiled; }
 bool separate(const gravity::AudioBuf&, gravity::AudioBuf&, const std::function<bool(float)>&, juce::String& err) {
     err = "esta version no incluye el runtime de IA";
     return false;
@@ -95,6 +96,15 @@ struct Ort {
 }  // namespace
 
 bool runtimeAvailable() { return runtimeDll().existsAsFile(); }
+
+Status status() {
+    if (!runtimeDll().existsAsFile()) return Status::NoRuntime;
+    {
+        juce::DynamicLibrary probe;                                  // la DLL tiene que abrir y ser de onnxruntime
+        if (!probe.open(runtimeDll().getFullPathName()) || probe.getFunction("OrtGetApiBase") == nullptr) return Status::NoRuntime;
+    }
+    return findModel().existsAsFile() ? Status::Ready : Status::NoModel;
+}
 
 bool separate(const gravity::AudioBuf& in, gravity::AudioBuf& drums, const std::function<bool(float)>& progress, juce::String& err) {
     if (in.size() < 4096 || in.sr != 44100) { err = "audio no valido para la IA"; return false; }

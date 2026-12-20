@@ -7,6 +7,7 @@
 #include <atomic>
 #include <memory>
 
+#include "AiDrums.h"
 #include "Common.h"
 
 class GravityProcessor : public juce::AudioProcessor
@@ -26,11 +27,9 @@ public:
     struct View
     {
         Status status = Status::Empty;
-    bool refining = false;
-    Mode mode = Mode::Classic;
-    juce::String aiError;
         float progress = 0;
         Mode mode = Mode::Classic;
+        AiDrums::Status aiStatus = AiDrums::Status::NotCompiled;   // estado real del runtime / modelo
         juce::String aiError;
         bool refining = false;   // la IA sigue aislando en segundo plano (ya hay candidatos de la via rapida)
         juce::String text;       // lo que esta haciendo / el error
@@ -86,6 +85,7 @@ private:
     class Worker;
     friend class Worker;
 
+    void refreshAiStatus();             // comprueba de verdad runtime y modelo (no se llama desde paint)
     void publishClip();                 // recorta + limpia el golpe actual y lo deja listo para el audio
     void notify() { if (onChanged) onChanged(); }
     static juce::String typeName (int t);
@@ -98,6 +98,7 @@ private:
     Status status = Status::Empty;
     bool refining = false;
     Mode mode = Mode::Classic;
+    AiDrums::Status aiStatusCached = AiDrums::Status::NotCompiled;
     juce::String aiError;
     float progress = 0;
     juce::String text, songName;

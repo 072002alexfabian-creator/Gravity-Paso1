@@ -55,7 +55,7 @@ Marks defaultMarks (const Wave& w)
     Marks m;
     m.start = 0;
     m.end = w.length();
-    m.fadeStart = m.end;   // sin fundido de salida por defecto: la cola original queda intacta
+    m.fadeStart = std::max<juce::int64> (0, m.end - (juce::int64) std::min (0.012 * w.buf.sr, 0.1 * (double) m.end));   // fundido corto antichasquido hasta el marcador final
     return m;
 }
 
@@ -102,9 +102,9 @@ AudioBuf finishShot (const Wave& w, const Marks& m, float clean, int soundType)
     const int fadeIn = (int) std::lround (0.001 * dry.sr);   // micro-fade de 1 ms
 
     clean = juce::jlimit (0.0f, 1.0f, clean);
-    if (clean <= 0.001f)   // CLEAN 0 %: muestras originales tal cual entre los dos cruces por cero. Sin filtros, fase, ganancia,
-    {                      // fundido de entrada ni cola alterada; solo actua el fundido de salida si el usuario movio su marcador.
-        applyFades (dry, 0, fadeOutStart);
+    if (clean <= 0.001f)   // CLEAN 0 %: recorte crudo entre dos cruces por cero. Sin filtros, EQ, ganancia ni fase;
+    {                      // solo el micro-fade de entrada de 1 ms y el fade-out hasta el marcador final.
+        applyFades (dry, fadeIn, fadeOutStart);
         return dry;
     }
 

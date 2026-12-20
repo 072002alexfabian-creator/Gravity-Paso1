@@ -410,7 +410,7 @@ void GravityEditor::paintControls (juce::Graphics& g, const Skin& s, const Gravi
     g.fillEllipse (kx - 10.f, tr.getCentreY() - 10.f, 20.f, 20.f);
     g.setColour (kInk);
     g.drawEllipse (kx - 9.f, tr.getCentreY() - 9.f, 18.f, 18.f, 3.f);
-    pill (g, Rc (344.f, 251.f, 42.f, 20.f), kLime, kInk, 2.f, juce::String ((int) std::round (v.clean * 100.f)) + " %", 11.f, kInk);
+    pill (g, Rc (344.f, 251.f, 42.f, 20.f), kLime, kInk, 2.f, ready ? juce::String ((int) std::round (v.clean * 100.f)) + " %" : juce::String (U8 ("— %")), 11.f, kInk);
 
     const Rc b = rExport();
     g.setColour (kInk);
@@ -439,6 +439,7 @@ void GravityEditor::paintFooter (juce::Graphics& g, const Skin& s, const Gravity
     using M = GravityProcessor::Mode;
     juce::String t;
     juce::Colour fill = kLime, tc = kInk;
+    const bool empty = v.status == GravityProcessor::Status::Empty;
     switch (v.mode)
     {
         case M::Classic:   t = U8 ("IA: APAGADA · CLÁSICO"); fill = kSlate; tc = kPaper; break;
@@ -447,7 +448,20 @@ void GravityEditor::paintFooter (juce::Graphics& g, const Skin& s, const Gravity
         case M::AiDone:    t = U8 ("IA: ACTIVA (DEMUCS)"); break;
         case M::AiFailed:  t = U8 ("IA: FALLÓ · CLÁSICO"); fill = kPaper; break;
     }
-    if (v.mode == M::AiFailed && v.aiError.isNotEmpty())   // el motivo, en el pie, para no ocultarlo
+    if (empty)   // antes de cargar nada: el estado real del motor neuronal, sin disfrazarlo
+    {
+        if (! v.aiWanted) { t = U8 ("IA: APAGADA · CLÁSICO"); fill = kSlate; tc = kPaper; }
+        else if (v.aiStatus == AiDrums::Status::NotCompiled || v.aiStatus == AiDrums::Status::NoRuntime) { t = U8 ("IA: SIN RUNTIME · CLÁSICO"); fill = kPaper; tc = kInk; }
+        else if (v.aiStatus == AiDrums::Status::Ready) { t = U8 ("IA: LISTA (DEMUCS)"); fill = kLime; tc = kInk; }
+        else { t = U8 ("IA: FALTA EL MODELO · SE DESCARGA AL USAR"); fill = kPaper; tc = kInk; }
+    }
+    if (empty)
+    {
+        g.setColour (s.footText);
+        g.setFont (bodyFont (12.f));
+        g.drawText (U8 ("Arrastra una canción para empezar"), Rc (18.f, 329.f, 270.f, 27.f), juce::Justification::centredLeft, true);
+    }
+    else if (v.mode == M::AiFailed && v.aiError.isNotEmpty())   // el motivo, en el pie, para no ocultarlo
     {
         g.setColour (s.footText);
         g.setFont (bodyFont (11.f));

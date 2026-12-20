@@ -10,13 +10,14 @@
 | Puerta espectral de CLEAN | `engine/render.cpp` (`spectralGate`) | N=1024, salto 256; solo se usa con CLEAN > 0 |
 | Recorte, CLEAN, exportación | `Source/Common.cpp` (`finishShot`) | trabaja sobre el estéreo original |
 
-## Decisión: se mantiene el motor propio
-`engine/` no depende de JUCE a propósito: el job `engine-test` de GitHub Actions (Ubuntu) lo compila sin JUCE.
-Migrar a `juce::dsp::FFT` obligaría a que `engine/` enlace con JUCE y rompería ese job.
+## FFT unificada
+Toda la FFT del análisis es `juce::dsp::FFT` (orden 10 para el flujo espectral, orden 12 para el espectro de cada golpe),
+con ventana Hann y sobre un downmix mono hecho solo para detectar. El estéreo original no se modifica.
 
-Si algún día se quiere migrar sin romper el VST3, solo hay que tocar la clase `dsp::FFT` en `engine/dsp.h`
-(métodos `forward` / `inverse`): todo el resto del motor la usa a través de esa interfaz. En `CMakeLists.txt`
-bastaría con enlazar `gravity_engine` con `juce::juce_dsp` (y quitar `GRAVITY_BUILD_PLUGIN=OFF` del job `engine-test`).
+- `Source/AudioAnalyzer.cpp` → `AudioAnalyzer::installFft()` instala `juceFftMag` como backend (`setFftBackend`, en `engine/oneshot.h`).
+  Lo llama el constructor del procesador. También elige los tramos con `juce::dsp::FFT` (`chooseWindows`).
+- `engine/oneshot.cpp` pide sus magnitudes a ese backend (`fftMag`). Sin backend instalado (test de Ubuntu, `engine-test`)
+  usa la FFT propia de `engine/dsp.h`, con resultados equivalentes. Así `engine/` sigue compilando sin JUCE.
 
 ## Garantía de CLEAN = 0 %
 `finishShot` (Source/Common.cpp) devuelve las muestras originales entre dos cruces por cero: sin filtros, sin ganancia,

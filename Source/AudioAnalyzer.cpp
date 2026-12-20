@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <memory>
 
 #include "AiDrums.h"
 #include "../engine/internal.h"
@@ -84,6 +86,65 @@ std::array<Slot, 3> AudioAnalyzer::pick (const std::vector<DrumHit>& all)
     return fresh;
 }
 
+std::vector<std::pair<double, double>> AudioAnalyzer::chooseWindows (const AudioBuf& song, int count, double windowSec)
+{
+    const double total = song.seconds();
+    if (total <= windowSec * 1.25)
+        return { { 0.0, total } };
+
+    constexpr int order = 10, N = 1 << order, hop = N / 2, bins = N / 2;
+    const std::vector<float> mono = song.mono();                       // downmix solo para el analisis
+    juce::dsp::FFT fft (order);
+    juce::dsp::WindowingFunction<float> hann ((size_t) N, juce::dsp::WindowingFunction<float>::hann);
+    std::vector<float> data ((size_t) (2 * N)), prev ((size_t) bins, 0.0f);
+    const double fs = (double) song.sr;
+    const int lo0 = std::max (1, (int) std::floor (30.0 * N / fs)), lo1 = (int) std::ceil (150.0 * N / fs);
+    const int hi0 = (int) std::floor (2000.0 * N / fs), hi1 = std::min (bins - 1, (int) std::ceil (9000.0 * N / fs));
+
+    std::vector<float> fl, fh;
+    for (size_t pos = 0; pos + (size_t) N <= mono.size(); pos += (size_t) hop)
+    {
+        std::fill (data.begin(), data.end(), 0.0f);
+        std::copy (mono.begin() + (long) pos, mono.begin() + (long) pos + N, data.begin());
+        hann.multiplyWithWindowingTable (data.data(), (size_t) N);
+        fft.performFrequencyOnlyForwardTransform (data.data());
+        float a = 0, b = 0;
+        for (int k = lo0; k <= lo1; ++k) a += std::max (0.0f, data[(size_t) k] - prev[(size_t) k]);
+        for (int k = hi0; k <= hi1; ++k) b += std::max (0.0f, data[(size_t) k] - prev[(size_t) k]);
+        for (int k = 0; k < bins; ++k) prev[(size_t) k] = data[(size_t) k];
+        fl.push_back (a);
+        fh.push_back (b);
+    }
+    if (fl.empty()) return { { 0.0, total } };
+    auto mean = [] (const std::vector<float>& v) { double s = 0; for (float x : v) s += x; return (float) (s / (double) v.size()) + 1.0e-9f; };
+    const float ml = mean (fl), mh = mean (fh);
+    std::vector<double> sc (fl.size());
+    for (size_t i = 0; i < sc.size(); ++i) sc[i] = std::sqrt ((double) (fl[i] / ml) * (double) (fh[i] / mh));   // grave y agudo a la vez = bombo + caja
+
+    const double fps = fs / hop;
+    const int wf = (int) (windowSec * fps), step = std::max (1, (int) fps);
+    std::vector<std::pair<double, double>> out;
+    std::vector<char> used (sc.size(), 0);
+    for (int n = 0; n < count; ++n)
+    {
+        double best = -1; int bi = -1;
+        for (int s = 0; s + wf <= (int) sc.size(); s += step)
+        {
+            bool isFree = true;
+            for (int i = s; i < s + wf && isFree; i += 8) isFree = ! used[(size_t) i];
+            if (! isFree) continue;
+            double v = 0;
+            for (int i = s; i < s + wf; ++i) v += sc[(size_t) i];
+            if (v > best) { best = v; bi = s; }
+        }
+        if (bi < 0) break;
+        for (int i = bi; i < bi + wf; ++i) used[(size_t) i] = 1;
+        out.push_back ({ (double) bi / fps, windowSec });
+    }
+    std::sort (out.begin(), out.end());
+    return out;
+}
+
 static AudioBuf slice (const AudioBuf& song, double t0, double dur)
 {
     AudioBuf seg;
@@ -95,9 +156,26 @@ static AudioBuf slice (const AudioBuf& song, double t0, double dur)
     return seg;
 }
 
-std::array<Slot, 3> AudioAnalyzer::fastPass (const AudioBuf& song, double seconds)
+static void juceFftMag (const float* in, int n, float* mag)
 {
-    const auto wins = chooseDrumWindows (song, 1, seconds);
+    // un objeto FFT por tamano y por hilo (juce::dsp::FFT no es reentrante)
+    thread_local std::map<int, std::unique_ptr<juce::dsp::FFT>> cache;
+    thread_local std::vector<float> tmp;
+    auto& f = cache[n];
+    if (f == nullptr) f = std::make_unique<juce::dsp::FFT> (juce::findHighestSetBit (n));
+    tmp.assign ((size_t) (2 * n), 0.0f);
+    std::copy (in, in + n, tmp.begin());
+    f->performFrequencyOnlyForwardTransform (tmp.data());
+    std::copy (tmp.begin(), tmp.begin() + n / 2 + 1, mag);
+}
+
+void AudioAnalyzer::installFft() { setFftBackend (&juceFftMag); }
+
+std::array<Slot, 3> AudioAnalyzer::fastPass (const AudioBuf& song, double seconds, double startSec)
+{
+    std::vector<std::pair<double, double>> wins;
+    if (startSec >= 0.0) wins.push_back ({ std::min (startSec, std::max (0.0, song.seconds() - 1.0)), seconds });
+    else wins = chooseWindows (song, 1, seconds);
     std::vector<DrumHit> all;
     for (const auto& w : wins)
     {
@@ -116,8 +194,9 @@ bool AudioAnalyzer::refine (const AudioBuf& song, std::array<Slot, 3>& out, cons
         note = "ONNX Runtime no disponible en este build";
         return false;
     }
-    const auto wins = chooseDrumWindows (song, 3, 8.0);
+    const auto wins = chooseWindows (song, 3, 8.0);
     std::vector<DrumHit> all;
+    const bool needsDownload = AiDrums::status() == AiDrums::Status::NoModel;   // la primera separacion baja el modelo (30 % de la barra)
     for (size_t w = 0; w < wins.size(); ++w)
     {
         if (cancel()) return false;
@@ -128,7 +207,8 @@ bool AudioAnalyzer::refine (const AudioBuf& song, std::array<Slot, 3>& out, cons
         progress (base, juce::String::fromUTF8 ("AISLANDO BATERÍA"));
         const bool ok = AiDrums::separate (seg, stem, [&] (float v)
         {
-            progress (base + span * v, juce::String::fromUTF8 ("AISLANDO BATERÍA"));
+            const bool dl = needsDownload && w == 0 && v < 0.30f;
+            progress (base + span * v, juce::String::fromUTF8 (dl ? "DESCARGANDO MODELO" : "AISLANDO BATERÍA"));
             return ! cancel();
         }, err);
         if (cancel()) return false;
@@ -154,8 +234,20 @@ static juce::File cacheDir()
 
 juce::String AudioAnalyzer::cacheKey (const juce::File& f, bool ai)
 {
-    const juce::MD5 h (f);   // MD5 vive en juce_core (SHA256 pide el modulo juce_cryptography)
-    return h.toHexString() + "_" + juce::String (f.getSize()) + "_ai" + juce::String (ai ? 1 : 0) + "_v" + juce::String (kCacheVersion);
+    // hash FNV-1a de 64 bits sobre todo el contenido del archivo (no depende de modulos opcionales de JUCE)
+    juce::uint64 h = 1469598103934665603ull;
+    juce::FileInputStream in (f);
+    if (in.openedOk())
+    {
+        std::vector<char> buf (1 << 20);
+        for (;;)
+        {
+            const int n = in.read (buf.data(), (int) buf.size());
+            if (n <= 0) break;
+            for (int i = 0; i < n; ++i) { h ^= (juce::uint8) buf[(size_t) i]; h *= 1099511628211ull; }
+        }
+    }
+    return juce::String::toHexString ((juce::int64) h) + "_" + juce::String (f.getSize()) + "_ai" + juce::String (ai ? 1 : 0) + "_v" + juce::String (kCacheVersion);
 }
 
 void AudioAnalyzer::saveCache (const juce::String& key, const std::array<Slot, 3>& slots)

@@ -30,6 +30,7 @@ public:
         }
         catch (const std::exception& e) { fail (juce::String ("Error: ") + e.what()); }
         catch (...) { fail ("Error inesperado al analizar la cancion."); }
+        proc.refreshAiStatus();   // tras descargar el modelo o fallar, el estado real cambia
         proc.notify();
     }
 
@@ -152,6 +153,15 @@ private:
 GravityProcessor::GravityProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true))
 {
+    AudioAnalyzer::installFft();   // una sola FFT (juce::dsp::FFT) para detectar y clasificar
+    refreshAiStatus();
+}
+
+void GravityProcessor::refreshAiStatus()
+{
+    const auto s = AiDrums::status();
+    const juce::ScopedLock sl (lock);
+    aiStatusCached = s;
 }
 
 GravityProcessor::~GravityProcessor()
@@ -197,7 +207,7 @@ GravityProcessor::View GravityProcessor::getView() const
 {
     View v;
     const juce::ScopedLock sl (lock);
-    v.status = status; v.refining = refining; v.mode = mode; v.aiError = aiError; v.progress = progress; v.text = text; v.song = songName;
+    v.status = status; v.refining = refining; v.mode = mode; v.aiStatus = aiStatusCached; v.aiError = aiError; v.progress = progress; v.text = text; v.song = songName;
     v.tab = tab; v.clean = clean; v.dark = dark; v.aiWanted = aiWanted;
     v.aiRuntime = AiDrums::runtimeAvailable();
     for (int t = 0; t < 3; ++t) v.found[t] = slots[(size_t) t].found;
@@ -256,7 +266,7 @@ void GravityProcessor::setMarks (const Marks& m)
 }
 
 void GravityProcessor::setDark (bool d) { { const juce::ScopedLock sl (lock); dark = d; } notify(); }
-void GravityProcessor::setAiWanted (bool b) { { const juce::ScopedLock sl (lock); aiWanted = b; } notify(); }
+void GravityProcessor::setAiWanted (bool b) { { const juce::ScopedLock sl (lock); aiWanted = b; } refreshAiStatus(); notify(); }
 
 void GravityProcessor::preview (float vel)
 {

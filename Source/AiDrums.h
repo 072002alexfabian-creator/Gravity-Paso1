@@ -10,6 +10,10 @@ namespace AiDrums {
 // true si esta compilacion trae el runtime de IA y la libreria se encuentra junto al plugin.
 bool runtimeAvailable();
 
+// Estado real del motor neuronal (no basta con que exista la DLL: se comprueba que cargue y que el modelo este en disco).
+enum class Status { NotCompiled, NoRuntime, NoModel, Ready };
+Status status();
+
 // Aisla la bateria de 'in' (44.1 kHz estereo). 'drums' sale con la misma longitud.
 // El modelo se busca junto al plugin o en AppData/Gravity/models; si no esta, se descarga (unos 316 MB, una sola vez).
 // 'progress' recibe 0..1 y devuelve false para cancelar.

@@ -63,14 +63,21 @@ if(GRAVITY_BUILD_PLUGIN)
     set(_ort_root ${CMAKE_BINARY_DIR}/ort/onnxruntime-win-x64-${GRAVITY_ORT_VER})
     if(WIN32 AND NOT EXISTS ${_ort_root}/include/onnxruntime_c_api.h)
         set(_ort_zip ${CMAKE_BINARY_DIR}/ort.zip)
-        file(DOWNLOAD
-            https://github.com/microsoft/onnxruntime/releases/download/v${GRAVITY_ORT_VER}/onnxruntime-win-x64-${GRAVITY_ORT_VER}.zip
-            ${_ort_zip} STATUS _ort_st TIMEOUT 180 TLS_VERIFY ON)
-        list(GET _ort_st 0 _ort_code)
+        set(_ort_code 1)
+        foreach(_try RANGE 1 3)   # hasta 3 intentos: una descarga caida no deja el build sin IA por un fallo puntual
+            file(DOWNLOAD
+                https://github.com/microsoft/onnxruntime/releases/download/v${GRAVITY_ORT_VER}/onnxruntime-win-x64-${GRAVITY_ORT_VER}.zip
+                ${_ort_zip} STATUS _ort_st TIMEOUT 240 TLS_VERIFY ON)
+            list(GET _ort_st 0 _ort_code)
+            if(_ort_code EQUAL 0)
+                break()
+            endif()
+            message(STATUS "Gravity: intento ${_try} de descargar ONNX Runtime fallo (${_ort_st})")
+        endforeach()
         if(_ort_code EQUAL 0)
             file(ARCHIVE_EXTRACT INPUT ${_ort_zip} DESTINATION ${CMAKE_BINARY_DIR}/ort)
         else()
-            message(WARNING "Gravity: no se pudo descargar ONNX Runtime (${_ort_st}); se compila sin IA")
+            message(WARNING "Gravity: no se pudo descargar ONNX Runtime; este build sale SIN IA y el plugin lo indicara como tal")
         endif()
     endif()
     if(WIN32 AND EXISTS ${_ort_root}/include/onnxruntime_c_api.h AND EXISTS ${_ort_root}/lib/onnxruntime.dll)
@@ -96,6 +103,7 @@ if(GRAVITY_BUILD_PLUGIN)
     target_link_libraries(Gravity PRIVATE
         gravity_engine
         juce::juce_audio_utils
+        juce::juce_dsp
         juce::juce_audio_formats
         juce::juce_audio_processors
         juce::juce_gui_basics

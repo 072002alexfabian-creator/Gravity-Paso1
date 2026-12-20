@@ -1,6 +1,9 @@
 // Gravity engine - golpes sueltos de una bateria aislada: deteccion, clasificacion, limpieza y seleccion.
 #include "oneshot.h"
 
+#include <atomic>
+#include <memory>
+
 #include <algorithm>
 #include <cmath>
 #include <numeric>
@@ -12,25 +15,39 @@ namespace {
 
 inline float sat(float x) { return x < 0.f ? 0.f : (x > 1.f ? 1.f : x); }
 
+std::atomic<FftMagFn> g_fft{nullptr};
+
+// magnitudes |X[k]| (k = 0..n/2) de n muestras reales; usa el backend instalado o la FFT propia del motor
+void fftMag(const float* in, int n, float* mag) {
+    if (FftMagFn fn = g_fft.load()) { fn(in, n, mag); return; }
+    static thread_local std::vector<dsp::cpx> buf;
+    static thread_local int bn = 0;
+    static thread_local std::unique_ptr<dsp::FFT> fft;
+    if (bn != n || !fft) { fft = std::make_unique<dsp::FFT>(n); bn = n; }
+    buf.assign((size_t)n, dsp::cpx(0.f, 0.f));
+    for (int i = 0; i < n; ++i) buf[(size_t)i] = dsp::cpx(in[i], 0.f);
+    fft->forward(buf.data());
+    for (int k = 0; k <= n / 2; ++k) mag[k] = std::abs(buf[(size_t)k]);
+}
+
 // ------------------------------------------------------------------ flujo espectral
 // Devuelve el flujo (subida de energia por cuadro) en las bandas [loHz, hiHz).
 std::vector<float> fluxBand(const std::vector<float>& m, int sr, int N, int hop, double loHz, double hiHz) {
     if (m.size() < (size_t)N * 2) return {};
     const int nFr = (int)((m.size() - N) / hop) + 1;
-    dsp::FFT fft(N);
     const auto win = dsp::hannWindow(N);
     const int k0 = std::max(1, (int)std::round(loHz * N / sr));
     const int k1 = std::min(N / 2, std::max(k0 + 1, (int)std::round(hiHz * N / sr)));
-    std::vector<dsp::cpx> buf((size_t)N);
+    std::vector<float> frame((size_t)N), mag((size_t)N / 2 + 1);
     std::vector<float> prev((size_t)(k1 - k0), 0.f), cur((size_t)(k1 - k0));
     std::vector<float> flux((size_t)nFr, 0.f);
     for (int i = 0; i < nFr; ++i) {
         const float* x = &m[(size_t)i * hop];
-        for (int n = 0; n < N; ++n) buf[(size_t)n] = dsp::cpx(x[n] * win[(size_t)n], 0.f);
-        fft.forward(buf.data());
+        for (int n = 0; n < N; ++n) frame[(size_t)n] = x[n] * win[(size_t)n];
+        fftMag(frame.data(), N, mag.data());
         float f = 0.f;
         for (int k = k0; k < k1; ++k) {
-            cur[(size_t)(k - k0)] = std::log1p(200.f * std::abs(buf[(size_t)k]) / (float)N);
+            cur[(size_t)(k - k0)] = std::log1p(200.f * mag[(size_t)k] / (float)N);
             if (i > 0) f += std::max(0.f, cur[(size_t)(k - k0)] - prev[(size_t)(k - k0)]);
         }
         flux[(size_t)i] = f;
@@ -122,21 +139,20 @@ Spec spectrumOf(const std::vector<float>& m, long start, int sr) {
     const int len = 3072, NF = 4096;
     if (start + len >= (long)m.size()) return sp;
     static const double edges[7] = {30, 90, 180, 400, 1500, 5000, 16000};
-    dsp::FFT fft(NF);
-    std::vector<dsp::cpx> buf((size_t)NF, dsp::cpx(0.f, 0.f));
+    std::vector<float> frame((size_t)NF, 0.f), mg((size_t)NF / 2 + 1);
     for (int i = 0; i < len; ++i) {
         float w = 1.f;
         if (i > len * 3 / 4) w = 0.5f + 0.5f * std::cos((float)dsp::kPi * (float)(i - len * 3 / 4) / (float)(len / 4));
-        buf[(size_t)i] = dsp::cpx(m[(size_t)(start + i)] * w, 0.f);
+        frame[(size_t)i] = m[(size_t)(start + i)] * w;
     }
-    fft.forward(buf.data());
+    fftMag(frame.data(), NF, mg.data());
     double tot = 1e-18, cen = 0.0, logSum = 0.0, linSum = 0.0;
     int nFlat = 0;
     double bp[6] = {0, 0, 0, 0, 0, 0}, pk = 0, pb = 0, pn = 0;
     for (int k = 1; k < NF / 2; ++k) {
         const double f = (double)k * sr / NF;
         if (f < 30.0 || f >= 16000.0) continue;
-        const double p = (double)std::norm(buf[(size_t)k]);
+        const double p = (double)mg[(size_t)k] * (double)mg[(size_t)k];
         tot += p;
         cen += p * f;
         if (f >= 40.0 && f < 120.0) pk += p;
@@ -208,6 +224,8 @@ float typeFit(const Spec& s, int bursts, int type) {
 }
 
 }  // namespace
+
+void setFftBackend(FftMagFn fn) { g_fft.store(fn); }
 
 // ============================================================================ ventanas
 std::vector<std::pair<double, double>> chooseDrumWindows(const AudioBuf& song, int count, double windowSec) {
@@ -369,8 +387,8 @@ std::vector<DrumHit> pickBest(const std::vector<DrumHit>& all, SoundType type, i
     const int t = (int)type;
     std::vector<const DrumHit*> v;
     for (const auto& h : all)
-        if (h.type == t && !h.shot.empty()) v.push_back(&h);
-    if (found) *found = (int)v.size();
+        if (h.type == t && !h.shot.empty() && h.clean >= kMinCleanliness) v.push_back(&h);
+    if (found) *found = (int)v.size();   // solo cuentan los golpes que pasan el umbral de limpieza
     std::sort(v.begin(), v.end(), [](const DrumHit* a, const DrumHit* b) { return a->clean > b->clean; });
     std::vector<DrumHit> out;
     for (const auto* h : v) {

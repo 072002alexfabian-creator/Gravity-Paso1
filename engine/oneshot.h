@@ -8,6 +8,15 @@
 
 namespace gravity {
 
+// Backend de FFT. Por defecto el motor usa su propia FFT (dsp.h). El plugin instala juce::dsp::FFT aqui
+// (AudioAnalyzer::installFft), de modo que toda la deteccion y la clasificacion usan una sola FFT de JUCE.
+// 'in' son n muestras reales ya ventaneadas (n potencia de 2); 'mag' recibe n/2+1 magnitudes |X[k]|.
+using FftMagFn = void (*)(const float* in, int n, float* mag);
+void setFftBackend(FftMagFn fn);
+
+// Golpes con limpieza por debajo de este umbral se descartan antes de armar GOLPE < n / N >.
+constexpr float kMinCleanliness = 0.30f;
+
 struct DrumHit {
     double timeSec = 0;        // segundo de la cancion donde empieza el golpe
     int type = -1;             // SoundType (0 kick, 1 snare, 2 clap) o -1 si no se reconoce
