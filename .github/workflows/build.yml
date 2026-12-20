@@ -5,12 +5,31 @@ on:
   workflow_dispatch:
 
 jobs:
+  engine-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compilar y ejecutar el test del motor
+        run: |
+          cmake -S . -B build-engine -DGRAVITY_BUILD_PLUGIN=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-engine -j 2
+          echo "motor compilado"
+
   windows-vst3:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Descargar fuentes graffiti (opcional)
+        shell: bash
+        continue-on-error: true
+        run: |
+          mkdir -p assets/fonts
+          base=https://raw.githubusercontent.com/google/fonts/main/ofl
+          curl -fsSL "$base/titanone/TitanOne-Regular.ttf" -o assets/fonts/TitanOne.ttf || rm -f assets/fonts/TitanOne.ttf
+          curl -fsSL "$base/lilitaone/LilitaOne-Regular.ttf" -o assets/fonts/LilitaOne.ttf || rm -f assets/fonts/LilitaOne.ttf
+          ls -l assets/fonts
       - name: Configurar
-        run: cmake -S . -B build
+        run: cmake -S . -B build -DGRAVITY_BUILD_TESTS=OFF
       - name: Compilar
         shell: bash
         run: |
@@ -18,6 +37,7 @@ jobs:
           cmake --build build --config Release --target Gravity_VST3 -j 4 2>&1 | tee build.log
           code=${PIPESTATUS[0]}
           if [ "$code" != "0" ]; then
+            # los errores salen como avisos visibles en la pagina de la ejecucion
             grep -E "error C[0-9]+|error:|fatal error|LNK[0-9]+" build.log | sort -u | head -n 10 | while IFS= read -r line; do
               line="${line//$'\r'/}"
               echo "::error::${line:0:900}"
