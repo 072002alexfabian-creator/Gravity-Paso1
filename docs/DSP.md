@@ -76,5 +76,5 @@ Pie del plugin y rótulo de la onda indican el modo real:
 ## Cambios 20-dic (kick, seleccion, velocidad, onda)
 - Kick: la limpieza del bombo suma un termino `heft` (20 %): peso 30-90 Hz medido 15 ms despues del clic y ausencia de ruido >400 Hz. El limitador de caida del bombo es 2.5x mas permisivo (cuerpo grave mas largo).
 - Seleccion: con 4 o mas bloques de IA listos, los candidatos salen solo de bloques de IA (no se mezclan puntuaciones clasicas y de IA).
-- Velocidad: la IA procesa los 12 bloques con mas percusion (`kAiMaxTiles`) y se detiene; el resto queda clasico y la interfaz lo dice (`IA: ACTIVA · PARTE PERCUSIVA`, `GOLPES · IA PARCIAL`). Hilos de ONNX Runtime: max(2, min(16, nucleos-1)). La cache parcial usa la clave `_ai1_v5p`.
+- Velocidad: la IA procesa hasta 10 bloques con mas percusion (`kAiMaxTiles`) y se detiene antes si ya hay 5 candidatos limpios (clean >= 0.62) de cada tipo; el resto queda clasico y la interfaz lo dice (`IA: ACTIVA · PARTE PERCUSIVA`, `GOLPES · IA PARCIAL`). Hilos de ONNX Runtime: max(2, min(16, nucleos-1)). La cache parcial usa la clave `_ai1_v5p`.
 - Onda: picos cada 32 muestras, contorno suavizado de 5 puntos con relleno claro.

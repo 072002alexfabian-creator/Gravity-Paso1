@@ -236,6 +236,16 @@ bool AudioAnalyzer::analyzeAi (const AudioBuf& song, const std::vector<Tile>& ti
     {
         if (cancel()) return false;
         if (done >= total) break;
+        if (done >= 3)   // parada temprana: ya hay 5 candidatos limpios de IA de cada tipo -> no hace falta seguir con Demucs
+        {
+            bool enough = true;
+            for (int ty = 0; ty < 3 && enough; ++ty)
+            {
+                const auto b = pool.best (ty, 5);
+                enough = b.size() >= 5 && b.back().clean >= 0.62f;
+            }
+            if (enough) break;
+        }
         const Tile& t = tiles[(size_t) idx];
         const AudioBuf seg = sliceTile (song, t);
         AudioBuf stem;

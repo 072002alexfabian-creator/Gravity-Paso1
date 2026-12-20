@@ -348,15 +348,15 @@ void GravityEditor::paintWell (juce::Graphics& g, const Skin& s, const GravityPr
             v = o;
         };
         smooth (top); smooth (bot);
+        // una sola linea que oscila (como el boceto): en cada columna, el extremo de mayor magnitud con su signo
+        std::vector<float> line ((size_t) nc);
+        for (int c = 0; c < nc; ++c) line[(size_t) c] = top[(size_t) c] >= -bot[(size_t) c] ? top[(size_t) c] : bot[(size_t) c];
+        smooth (line);
         juce::Path wave;
-        wave.startNewSubPath (kWx0, mid - top[0] * amp);
-        for (int c = 1; c < nc; ++c) wave.lineTo (kWx0 + (float) c * step, mid - top[(size_t) c] * amp);
-        for (int c = nc - 1; c >= 0; --c) wave.lineTo (kWx0 + (float) c * step, mid - bot[(size_t) c] * amp);
-        wave.closeSubPath();
-        g.setColour (s.wave.withAlpha (0.16f));
-        g.fillPath (wave);
+        wave.startNewSubPath (kWx0, mid - line[0] * amp);
+        for (int c = 1; c < nc; ++c) wave.lineTo (kWx0 + (float) c * step, mid - line[(size_t) c] * amp);
         g.setColour (s.wave);
-        g.strokePath (wave.createPathWithRoundedCorners (3.f), juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.strokePath (wave.createPathWithRoundedCorners (6.f), juce::PathStrokeType (3.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
         // lo que queda fuera del recorte se atenua
         const float xs = xOf (v.marks.start, w), xf = xOf (v.marks.fadeStart, w), xe = xOf (v.marks.end, w);
