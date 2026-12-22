@@ -242,9 +242,7 @@ GravityProcessor::GravityProcessor()
     // precarga del modelo en segundo plano: cuando llega la primera cancion ya esta en memoria (el analisis no espera la carga)
     if (AiDrums::status() == AiDrums::Status::Ready)
     {
-        static std::atomic<bool> started { false };
-        if (! started.exchange (true))
-            std::thread ([] { juce::String e; AiDrums::Separator::shared (e); }).detach();
+        preloadThread = std::thread ([] { juce::String e; AiDrums::Separator::shared (e); });   // si ya esta cargado, vuelve al instante
     }
 }
 
@@ -265,6 +263,7 @@ GravityProcessor::~GravityProcessor()
     for (auto& w : retiredWorkers) w->signalThreadShouldExit();
     worker.reset();
     retiredWorkers.clear();
+    if (preloadThread.joinable()) preloadThread.join();   // un hilo suelto ejecutaria codigo de una DLL ya descargada
     delete pending.exchange (nullptr);
     delete active;
     int s1, n1, s2, n2;
@@ -427,6 +426,7 @@ void GravityProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBu
     if (! playing || active == nullptr) return;
 
     const int n = buf.getNumSamples(), total = active->audio.getNumSamples();
+    if (playPos >= total) { playing = false; return; }   // el clip se cambio por uno mas corto mientras sonaba
     const int c = std::min (n, total - playPos);
     for (int ch = 0; ch < buf.getNumChannels(); ++ch)
         buf.copyFromWithRamp (ch, 0, active->audio.getReadPointer (std::min (ch, 1)) + playPos, c, playGain, playGain);
@@ -471,7 +471,7 @@ void GravityProcessor::setStateInformation (const void* data, int size)
     const auto v = juce::ValueTree::readFromData (data, (size_t) size);
     if (! v.isValid()) return;
     const juce::ScopedLock sl (lock);
-    tab = juce::jlimit (0, 2, (int) v.getProperty ("tab", 0));
+    tab = 0;   // solo hay KICK
     clean = juce::jlimit (0.0f, 1.0f, (float) (double) v.getProperty ("clean", 1.0));
     dark = (bool) v.getProperty ("dark", false);
     aiWanted = (bool) v.getProperty ("ai", true);

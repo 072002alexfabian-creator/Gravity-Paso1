@@ -14,7 +14,7 @@ namespace
 {
 constexpr float kW = 560.f, kH = 360.f;
 const juce::Colour kLime (0xFFCCFF00), kInk (0xFF0A0A0A), kPaper (0xFFF1F1EC), kDark (0xFF111214), kSlate (0xFF2A2D32), kTrack (0xFFE4E4DD);
-constexpr float kWy0 = 124.f, kWy1 = 214.f;   // altura de las manijas dentro del pozo
+constexpr float kWy0 = 128.f, kWy1 = 238.f;   // altura de las manijas dentro del pozo
 constexpr float kWx0 = 32.f, kWx1 = 528.f;    // tramo horizontal de la onda
 }
 
@@ -119,11 +119,11 @@ GravityEditor::Skin GravityEditor::makeSkin (bool dark) const
 // ======================================================================= geometria (coordenadas de diseno 560x360)
 GravityEditor::Rc GravityEditor::rSkin() { return { 466.f, 14.f, 76.f, 28.f }; }
 GravityEditor::Rc GravityEditor::rTab (int i) { return { 18.f + (float) i * 178.f, 56.f, 168.f, 44.f }; }
-GravityEditor::Rc GravityEditor::rWell() { return { 18.f, 110.f, 524.f, 118.f }; }
-GravityEditor::Rc GravityEditor::rPrev() { return { 66.f, 247.f, 28.f, 28.f }; }
-GravityEditor::Rc GravityEditor::rNext() { return { 144.f, 247.f, 28.f, 28.f }; }
-GravityEditor::Rc GravityEditor::rTrack() { return { 232.f, 255.f, 104.f, 12.f }; }
-GravityEditor::Rc GravityEditor::rExport() { return { 394.f, 240.f, 148.f, 42.f }; }
+GravityEditor::Rc GravityEditor::rWell() { return { 18.f, 108.f, 524.f, 148.f }; }
+GravityEditor::Rc GravityEditor::rPrev() { return { 66.f, 271.f, 28.f, 28.f }; }
+GravityEditor::Rc GravityEditor::rNext() { return { 144.f, 271.f, 28.f, 28.f }; }
+GravityEditor::Rc GravityEditor::rTrack() { return { 232.f, 279.f, 104.f, 12.f }; }
+GravityEditor::Rc GravityEditor::rExport() { return { 394.f, 264.f, 148.f, 42.f }; }
 GravityEditor::Rc GravityEditor::rAi() { return { 292.f, 332.f, 250.f, 18.f }; }
 
 float GravityEditor::xOf (juce::int64 s, const Wave& w) const
@@ -140,10 +140,7 @@ GravityEditor::Hit GravityEditor::hitTest (juce::Point<float> p, const GravityPr
 {
     using St = GravityProcessor::Status;
     if (rSkin().contains (p)) return Hit::Skin;
-    if (rAi().contains (p)) return Hit::AiPill;
     if (v.status != St::Working && juce::Rectangle<float> (190.f, 12.f, 260.f, 32.f).contains (p) && v.status == St::Ready) return Hit::Drop;
-    for (int i = 0; i < 3; ++i)
-        if (rTab (i).contains (p)) return (Hit) ((int) Hit::Tab0 + i);
     const bool ready = v.status == St::Ready && v.wave != nullptr;
     if (ready)
     {
@@ -186,7 +183,6 @@ void GravityEditor::paint (juce::Graphics& g)
     g.restoreState();
 
     paintHeader (g, s, v);
-    paintTabs (g, s, v);
     paintWell (g, s, v);
     paintControls (g, s, v);
 }
@@ -194,7 +190,7 @@ void GravityEditor::paint (juce::Graphics& g)
 void GravityEditor::paintHeader (juce::Graphics& g, const Skin& s, const GravityProcessor::View& v)
 {
     g.saveState();
-    g.addTransform (juce::AffineTransform::rotation (-0.0524f, 30.f, 36.f));
+    g.addTransform (juce::AffineTransform::rotation (-0.0524f, 30.f, 60.f));
     const auto f = titleFont (34.f);
     const juce::String word = "GRAVITY";
     float x = 22.f;
@@ -206,6 +202,18 @@ void GravityEditor::paintHeader (juce::Graphics& g, const Skin& s, const Gravity
         strokedText (g, ch, f, x, 46.f, i % 2 == 0 ? kLime : s.logoB, kInk, 5.f);
         x += textWidth (f, ch) + 2.f;
     }
+    // KICK debajo, mas grande: verde con contorno negro (en el tema negro, ademas, sombra clara para que se despegue del fondo)
+    const auto fk = titleFont (46.f);
+    const juce::String kick = "KICK";
+    float kx = 54.f;
+    for (int i = 0; i < kick.length(); ++i)
+    {
+        const auto ch = kick.substring (i, i + 1);
+        if (v.dark)
+            strokedText (g, ch, fk, kx + 3.f, 97.f, kPaper, kPaper, 6.f);
+        strokedText (g, ch, fk, kx, 94.f, kLime, kInk, 6.f);
+        kx += textWidth (fk, ch) + 3.f;
+    }
     g.restoreState();
 
     if (v.song.isNotEmpty())
@@ -215,35 +223,6 @@ void GravityEditor::paintHeader (juce::Graphics& g, const Skin& s, const Gravity
         g.drawText (v.song.toUpperCase(), juce::Rectangle<float> (190.f, 14.f, 260.f, 28.f), juce::Justification::centred, true);
     }
     pill (g, rSkin(), s.skinBg, kInk, 3.f, v.dark ? "CLARO" : "NEGRO", 12.f, s.skinFg);
-}
-
-void GravityEditor::paintTabs (juce::Graphics& g, const Skin& s, const GravityProcessor::View& v)
-{
-    static const char* names[3] = { "KICK", "SNARE", "CLAP" };
-    for (int i = 0; i < 3; ++i)
-    {
-        const bool has = v.status == GravityProcessor::Status::Ready && v.found[i] > 0;
-        const bool on = v.tab == i && v.status == GravityProcessor::Status::Ready;
-        g.beginTransparencyLayer (has ? 1.0f : 0.4f);
-        Rc r = rTab (i);
-        if (on)
-        {
-            r = r.translated (-1.f, -1.f);
-            g.setColour (kInk);
-            g.fillRoundedRectangle (r.translated (3.f, 3.f), 12.f);
-        }
-        g.setColour (on ? kLime : s.tabOff);
-        g.fillRoundedRectangle (r, 12.f);
-        g.setColour (kInk);
-        g.drawRoundedRectangle (r.reduced (1.5f), 10.5f, 3.f);
-        g.setColour (on ? kInk : s.tabOffText);
-        g.setFont (bodyFont (18.f));
-        g.drawText (names[i], r.withTrimmedBottom (14.f).withTrimmedTop (3.f), juce::Justification::centred, false);
-        g.setFont (bodyFont (10.f));
-        const juce::String cnt = (v.status == GravityProcessor::Status::Ready) ? juce::String (v.found[i]) + " golpes" : U8 ("— golpes");
-        g.drawText (cnt, r.withTrimmedTop (26.f).withTrimmedBottom (3.f), juce::Justification::centred, false);
-        g.endTransparencyLayer();
-    }
 }
 
 void GravityEditor::paintWell (juce::Graphics& g, const Skin& s, const GravityProcessor::View& v)
@@ -287,8 +266,7 @@ void GravityEditor::paintWell (juce::Graphics& g, const Skin& s, const GravityPr
     }
     if (v.status == St::Ready && v.wave == nullptr)
     {
-        static const char* nm[3] = { "KICK", "SNARE", "CLAP" };
-        dropZone (U8 ("SIN GOLPES LIMPIOS DE ") + nm[v.tab], U8 ("prueba con otra pestaña o suelta otra canción"));
+        dropZone (U8 ("SIN KICKS LIMPIOS"), U8 ("prueba suelta otra canción"));
         return;
     }
 
@@ -351,7 +329,17 @@ void GravityEditor::paintWell (juce::Graphics& g, const Skin& s, const GravityPr
         // manijas: inicio (linea vertical) y fundido (punto arriba, pendiente hasta el final)
         g.setColour (s.handle);
         g.drawLine (xs, kWy0, xs, kWy1, 2.f);
-        g.drawLine (xf, kWy0, xe, kWy1, 2.f);
+        {   // el fundido se dibuja con la misma curva suave que se aplica al audio: (1 - t)^1.6, casi recta
+            juce::Path fade;
+            for (int k = 0; k <= 24; ++k)
+            {
+                const float t = (float) k / 24.f;
+                const float gain = std::pow (1.f - t, 1.6f);
+                const float px = xf + (xe - xf) * t, py = kWy0 + (kWy1 - kWy0) * (1.f - gain);
+                if (k == 0) fade.startNewSubPath (px, py); else fade.lineTo (px, py);
+            }
+            g.strokePath (fade, juce::PathStrokeType (2.f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
         for (float hx : { xs, xf })
         {
             g.setColour (s.handle);
@@ -372,7 +360,7 @@ void GravityEditor::paintWell (juce::Graphics& g, const Skin& s, const GravityPr
         if (! v.refining && v.coverage < 0.999f)   // se cancelo: lo que se ve es solo la parte ya analizada
             src = U8 (" GOLPES · ") + juce::String ((int) std::round (v.coverage * 100.f)) + U8 (" % ANALIZADO");
         pill (g, Rc (r.getX() + 8.f, r.getBottom() - 25.f, 196.f, 18.f), ai ? kLime : kPaper, kInk, 2.f,
-              juce::String (v.found[v.tab]) + src, 10.f, kInk);
+              juce::String (v.found[0]) + src, 10.f, kInk);
         pill (g, Rc (r.getRight() - 78.f, r.getBottom() - 25.f, 70.f, 18.f), kLime, kInk, 2.f, juce::String ((int) std::round (v.shotMs)) + " ms", 10.f, kInk);
     }
     g.setColour (kInk);
@@ -385,7 +373,7 @@ void GravityEditor::paintControls (juce::Graphics& g, const Skin& s, const Gravi
     g.beginTransparencyLayer (ready ? 1.0f : 0.35f);
     g.setColour (s.text);
     g.setFont (bodyFont (12.f));
-    g.drawText ("GOLPE", Rc (18.f, 247.f, 46.f, 28.f), juce::Justification::centredLeft, false);
+    g.drawText ("GOLPE", Rc (18.f, 271.f, 46.f, 28.f), juce::Justification::centredLeft, false);
 
     auto round = [&] (Rc r, bool right)
     {
@@ -402,10 +390,10 @@ void GravityEditor::paintControls (juce::Graphics& g, const Skin& s, const Gravi
     round (rNext(), true);
     g.setColour (s.text);
     g.setFont (bodyFont (13.f));
-    g.drawText (ready ? juce::String (v.cur + 1) + " / " + juce::String (v.count) : juce::String (U8 ("– / –")), Rc (96.f, 247.f, 48.f, 28.f), juce::Justification::centred, false);
+    g.drawText (ready ? juce::String (v.cur + 1) + " / " + juce::String (v.count) : juce::String (U8 ("– / –")), Rc (96.f, 271.f, 48.f, 28.f), juce::Justification::centred, false);
 
     g.setFont (bodyFont (12.f));
-    g.drawText ("CLEAN", Rc (184.f, 247.f, 46.f, 28.f), juce::Justification::centredLeft, false);
+    g.drawText ("CLEAN", Rc (184.f, 271.f, 46.f, 28.f), juce::Justification::centredLeft, false);
     const Rc tr = rTrack();
     g.setColour (s.track);
     g.fillRoundedRectangle (tr, 6.f);
@@ -418,7 +406,7 @@ void GravityEditor::paintControls (juce::Graphics& g, const Skin& s, const Gravi
     g.fillEllipse (kx - 10.f, tr.getCentreY() - 10.f, 20.f, 20.f);
     g.setColour (kInk);
     g.drawEllipse (kx - 9.f, tr.getCentreY() - 9.f, 18.f, 18.f, 3.f);
-    pill (g, Rc (344.f, 251.f, 42.f, 20.f), kLime, kInk, 2.f, ready ? juce::String ((int) std::round (v.clean * 100.f)) + " %" : juce::String (U8 ("— %")), 11.f, kInk);
+    pill (g, Rc (344.f, 275.f, 42.f, 20.f), kLime, kInk, 2.f, ready ? juce::String ((int) std::round (v.clean * 100.f)) + " %" : juce::String (U8 ("— %")), 11.f, kInk);
 
     const Rc b = rExport();
     g.setColour (kInk);
@@ -440,57 +428,36 @@ void GravityEditor::paintControls (juce::Graphics& g, const Skin& s, const Gravi
 
 void GravityEditor::paintFooter (juce::Graphics& g, const Skin& s, const GravityProcessor::View& v)
 {
+    const Rc fr (4.f, 326.f, kW - 8.f, 30.f);
     g.setColour (s.footBg);
-    g.fillRect (Rc (4.f, 326.f, kW - 8.f, 30.f));
-    g.setColour (kLime);
+    g.fillRect (fr);
+    if (v.dark)   // tema negro: el pie lleva lineas diagonales en vez de blanco liso
+    {
+        g.saveState();
+        g.reduceClipRegion (fr.toNearestInt());
+        g.setColour (kInk);
+        for (float x = fr.getX() - fr.getHeight(); x < fr.getRight() + fr.getHeight(); x += 8.f)
+        {
+            juce::Path ln;
+            ln.startNewSubPath (x, fr.getBottom());
+            ln.lineTo (x + fr.getHeight(), fr.getY());
+            g.strokePath (ln, juce::PathStrokeType (2.f));
+        }
+        g.restoreState();
+    }
+    g.setColour (v.dark ? kInk : kLime);
     g.fillRect (Rc (4.f, 326.f, kW - 8.f, 3.f));
     using M = GravityProcessor::Mode;
-    juce::String t;
-    juce::Colour fill = kLime, tc = kInk;
-    const bool empty = v.status == GravityProcessor::Status::Empty;
-    switch (v.mode)
+    // sin textos fijos; solo si la IA falla se dice el motivo (el motor no se disfraza)
+    if ((v.mode == M::AiFailed || v.mode == M::NoModel || v.mode == M::NoRuntime) && v.aiError.isNotEmpty())
     {
-        case M::Classic:   t = U8 ("IA: APAGADA · CLÁSICO"); fill = kSlate; tc = kPaper; break;
-        case M::NoRuntime: t = U8 ("IA: SIN RUNTIME · CLÁSICO"); fill = kPaper; break;
-        case M::NoModel:   t = U8 ("IA: FALTA EL MODELO · CLÁSICO"); fill = kPaper; break;
-        case M::AiQueued:  t = U8 ("IA: EN COLA · CLÁSICO POR AHORA"); fill = kPaper; break;
-        case M::AiRunning: t = v.aiPct > 0 ? U8 ("IA: ") + juce::String (v.aiPct) + U8 (" % AISLADO · RESTO CLÁSICO") : U8 ("IA: AISLANDO… (CLÁSICO POR AHORA)"); fill = kPaper; break;
-        case M::AiDone:    t = U8 ("IA: ACTIVA (DEMUCS)"); break;
-        case M::AiPartial: t = U8 ("IA: ACTIVA · PARTE PERCUSIVA"); break;
-        case M::AiFailed:  t = U8 ("IA: FALLÓ · CLÁSICO"); fill = kPaper; break;
-    }
-    if (empty)   // antes de cargar nada: el estado real del motor neuronal, sin disfrazarlo
-    {
-        if (! v.aiWanted) { t = U8 ("IA: APAGADA · CLÁSICO"); fill = kSlate; tc = kPaper; }
-        else if (v.aiStatus == AiDrums::Status::NotCompiled || v.aiStatus == AiDrums::Status::NoRuntime) { t = U8 ("IA: SIN RUNTIME · CLÁSICO"); fill = kPaper; tc = kInk; }
-        else if (v.aiStatus == AiDrums::Status::Ready) { t = U8 ("IA: LISTA (DEMUCS)"); fill = kLime; tc = kInk; }
-        else { t = U8 ("IA: FALTA EL MODELO · CLÁSICO"); fill = kPaper; tc = kInk; }
-    }
-    if (empty)
-    {
-        g.setColour (s.footText);
-        g.setFont (bodyFont (12.f));
-        const bool aiMissing = v.aiWanted && v.aiStatus != AiDrums::Status::Ready && v.aiInfo.isNotEmpty();
-        g.drawText (aiMissing ? v.aiInfo : U8 ("Arrastra una canción para empezar"), Rc (18.f, 329.f, 270.f, 27.f), juce::Justification::centredLeft, true);
-    }
-    else if ((v.mode == M::AiFailed || v.mode == M::NoModel || v.mode == M::NoRuntime) && v.aiError.isNotEmpty())   // el motivo (y el archivo que falta), en el pie, para no ocultarlo
-    {
-        g.setColour (s.footText);
+        const Rc tb (14.f, 331.f, kW - 28.f, 22.f);
+        g.setColour (kInk.withAlpha (0.85f));
+        g.fillRoundedRectangle (tb, 11.f);
+        g.setColour (kPaper);
         g.setFont (bodyFont (11.f));
-        g.drawText (v.aiError.substring (0, 80), Rc (18.f, 329.f, 270.f, 27.f), juce::Justification::centredLeft, true);
+        g.drawText (U8 ("IA: ") + v.aiError.substring (0, 90), tb.reduced (10.f, 0.f), juce::Justification::centredLeft, true);
     }
-    else
-    {
-        g.setColour (s.footText);
-        const juce::String hint = (v.bpm > 0 ? juce::String ((int) std::lround (v.bpm)) + " BPM · " : juce::String())
-                                  + U8 ("Arrastra el WAV a la Playlist · 24 bits / 44.1 kHz");
-        juce::Font f = bodyFont (12.f);
-        const float tw = textWidth (f, hint);
-        if (tw > 266.f) f = bodyFont (12.f * 266.f / tw);   // el BPM no empuja el texto fuera del pie
-        g.setFont (f);
-        g.drawText (hint, Rc (18.f, 329.f, 270.f, 27.f), juce::Justification::centredLeft, true);
-    }
-    pill (g, rAi(), fill, kInk, 2.f, t, 10.f, tc);
 }
 
 // ======================================================================= ratón
@@ -549,7 +516,6 @@ void GravityEditor::mouseDown (const juce::MouseEvent& e)
     switch (dragHit)
     {
         case Hit::Skin: proc.setDark (! v.dark); break;
-        case Hit::AiPill: proc.setAiWanted (! v.aiWanted); break;
         case Hit::Tab0: case Hit::Tab1: case Hit::Tab2:
             if (v.status == GravityProcessor::Status::Ready) proc.setTab ((int) dragHit - (int) Hit::Tab0);
             break;

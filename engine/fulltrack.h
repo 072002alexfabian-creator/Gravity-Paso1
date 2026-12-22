@@ -18,7 +18,7 @@ constexpr double kTileCoreSec = 6.6;      // 6.6 + 2 x 0.6 = 7.8 s: justo un seg
 constexpr double kTileOverlapSec = 0.6;
 constexpr int kAiPreferMinTiles = 4;      // con 4 bloques de IA o mas, los candidatos salen SOLO de bloques de IA
 constexpr int kAiPreferMinHits = 8;       // ... o en cuanto hay 8 candidatos de IA de ese tipo (con menos bloques por el tope de tiempo)
-constexpr int kKeepShotsPerType = 16;     // audio de los 16 mejores por tipo y capa; del resto solo se guardan los datos
+constexpr int kKeepShotsPerType = 32;     // audio de los 16 mejores por tipo y capa; del resto solo se guardan los datos
 
 struct Tile {
     int index = 0;
@@ -78,7 +78,7 @@ public:
 
     // Los n mejores de toda la cancion (mejor primero, separados al menos 0.45 s). Por bloque se usa el
     // resultado de la IA si lo hay y, si no, el clasico.
-    std::vector<DrumHit> best(int type, int n) const;
+    std::vector<DrumHit> best(int type, int n, bool consolidate = true) const;
 
 private:
     struct Layer {

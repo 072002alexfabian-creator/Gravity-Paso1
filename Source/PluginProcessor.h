@@ -1,4 +1,5 @@
 #pragma once
+#include <thread>
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -118,6 +119,7 @@ private:
     std::unique_ptr<Worker> worker;
     std::vector<std::unique_ptr<Worker>> retiredWorkers;   // analisis de canciones reemplazadas, terminando en segundo plano
     std::atomic<const void*> activeWorker { nullptr };
+    std::thread preloadThread;           // carga el modelo de IA en segundo plano; se espera al destruir el plugin (no puede sobrevivir a la DLL)
 
     // camino del audio sin bloqueos
     std::atomic<gravity::Clip*> pending { nullptr };

@@ -101,3 +101,26 @@ Las herramientas publicas de este tipo describen el resultado como "limpiado a p
 4. si no hay al menos 2 golpes iguales ademas del elegido, devuelve el golpe tal cual; donde quedan menos de 3 muestras (cola) se deja el original.
 
 Coste: ~0.05 s por llamada a `best`. Medido en 4 canciones, la cola 100-250 ms cambia 0-1 dB (la seleccion ya descartaba los sucios); la ventaja esperable es contra interferencias que no se repiten (voz, bajo): no medida con IA en este entorno. `DrumHit::merged` dice de cuantos golpes sale cada one-shot.
+
+## Auditoria interna (21 dic 2026): fallos corregidos
+
+| Fallo | Riesgo | Correccion |
+|---|---|---|
+| Hilo de precarga del modelo `detach()`ado | Si FL descarga el plugin mientras carga, el hilo ejecuta codigo de una DLL ya descargada (cuelgue) | Hilo propio del procesador (`preloadThread`), se espera en el destructor |
+| `onnxruntime.dll` cerrada por el destructor estatico | Sus hilos siguen vivos al cerrar/descargar | `Ort` en el heap, nunca se cierra |
+| Detector de ataques de grave con ventana de 5.8 ms (< 1 ciclo de 55 Hz) | Un bajo/tono sostenido daba ~400 "kicks" falsos | Seguidor de picos con caida de 60 ms; ataque = subida >= 5 dB en 12 ms |
+| Residuo del separador contado como golpe | Un bajo sostenido o un tono generaba golpes | Se descarta el golpe si el stem percusivo es < 1 % de la mezcla (-20 dB) |
+| Interpoladores Lagrange (decodificar a 44.1 kHz y `makeClip` a la tasa del host) | Lectura unas muestras mas alla del final del buffer | Relleno de 64 ceros |
+| `processBlock`: clip nuevo mas corto que la posicion de reproduccion | Numero de muestras negativo | Se detiene la reproduccion |
+| `finishShot`: ganancia = pico seco / pico procesado sin tope | Si el procesado deja casi nada, amplifica ruido | Tope x3 (+9.5 dB) |
+| Cache en disco: escritura directa, `sr` sin validar | Archivo a medias (dos instancias / cierre brusco) o `sr`=0 | Se escribe a un temporal y se renombra; `sr` entre 8 kHz y 192 kHz |
+
+Pruebas de borde del motor (sin cuelgues ni NaN): silencio 30 s, ruido blanco, tono de 55 Hz, cancion de 1.2 s y de 9 s, clicks, onda cuadrada a plena escala.
+
+## Gravity KICK (version solo kick)
+
+- El plugin extrae unicamente KICK: sin pestañas, 20 muestras (`kKickCount`) de toda la cancion; `AudioAnalyzer::snapshot` solo llena la ranura 0.
+- `HitPool::best(type, n, consolidate)`: la parada temprana de la IA mira 20 kicks limpios (>= 0.55) sin consolidar (rapido); la consolidacion por promedio coherente solo se aplica a los 20 elegidos.
+- `kKeepShotsPerType = 32` (antes 16) para tener de donde elegir 20.
+- Fundido: curva (1 - t)^1.6 (casi recta), dibujada igual en la onda.
+- Interfaz: titulo GRAVITY / KICK (KICK verde con contorno negro), pie sin textos fijos (lineas diagonales en el tema negro); solo se muestra el motivo si la IA falla. `kCacheVersion = 10`.

@@ -84,8 +84,8 @@ struct Ort {
     }
 };
 Ort& ortInstance() {
-    static Ort ort;                       // se carga una sola vez por proceso
-    return ort;
+    static Ort* ort = new Ort;            // se carga una sola vez por proceso y NO se cierra: sus hilos siguen vivos al descargar el plugin
+    return *ort;
 }
 
 }  // namespace

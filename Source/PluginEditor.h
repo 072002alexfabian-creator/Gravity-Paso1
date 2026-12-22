@@ -39,7 +39,6 @@ private:
     void strokedText (juce::Graphics&, const juce::String&, juce::Font, float x, float baseline, juce::Colour fill, juce::Colour stroke, float sw);
 
     void paintHeader (juce::Graphics&, const Skin&, const GravityProcessor::View&);
-    void paintTabs (juce::Graphics&, const Skin&, const GravityProcessor::View&);
     void paintWell (juce::Graphics&, const Skin&, const GravityProcessor::View&);
     void paintControls (juce::Graphics&, const Skin&, const GravityProcessor::View&);
     void paintFooter (juce::Graphics&, const Skin&, const GravityProcessor::View&);

@@ -15,7 +15,7 @@
 
 using namespace gravity;
 
-static constexpr int kCacheVersion = 8;
+static constexpr int kCacheVersion = 10;
 #define U8(x) juce::String::fromUTF8 (x)
 
 bool AudioAnalyzer::decode (const juce::File& file, AudioBuf& song, const Cancel& cancel, const Progress& progress, juce::String& err)
@@ -29,7 +29,8 @@ bool AudioAnalyzer::decode (const juce::File& file, AudioBuf& song, const Cancel
         return false;
     }
     const juce::int64 n = rd->lengthInSamples;
-    juce::AudioBuffer<float> in (2, (int) n);
+    juce::AudioBuffer<float> in (2, (int) n + 64);   // +64 ceros: el interpolador puede leer unas muestras mas alla del final
+    in.clear();
     const int chunk = 1 << 17;
     juce::AudioBuffer<float> tmp (2, chunk);
     for (juce::int64 pos = 0; pos < n; pos += chunk)
@@ -75,11 +76,11 @@ AudioAnalyzer::Snapshot AudioAnalyzer::snapshot (const HitPool& pool)
     s.tiles = pool.tileCount();
     s.tilesDone = pool.tilesDone();
     s.tilesAi = pool.tilesAi();
-    for (int t = 0; t < 3; ++t)
+    for (int t = 0; t < 1; ++t)   // este plugin solo extrae KICK: las otras ranuras quedan vacias
     {
         auto& slot = s.slots[(size_t) t];
         slot.found = pool.found (t);
-        for (const auto& h : pool.best (t, 5))
+        for (const auto& h : pool.best (t, kKickCount))
         {
             Cand c;
             c.raw = std::make_shared<Wave>();
@@ -243,13 +244,8 @@ bool AudioAnalyzer::analyzeAi (const AudioBuf& song, const std::vector<Tile>& ti
         if (done >= 2 && elapsed > kAiBudgetSec) break;   // tope de tiempo real: el analisis no debe hacer esperar, valga la cancion que valga
         if (done >= 3)   // parada temprana: ya hay 5 candidatos limpios de IA de cada tipo -> no hace falta seguir con Demucs
         {
-            bool enough = true;
-            for (int ty = 0; ty < 3 && enough; ++ty)
-            {
-                const auto b = pool.best (ty, 5);
-                enough = b.size() >= 5 && b.back().clean >= 0.55f;
-            }
-            if (enough) break;
+            const auto b = pool.best (0, kKickCount, false);   // sin consolidar: solo se mira si ya hay 20 kicks limpios de IA
+            if ((int) b.size() >= kKickCount && b.back().clean >= 0.55f) break;
         }
         const Tile& t = tiles[(size_t) idx];
         const AudioBuf seg = sliceTile (song, t);
@@ -303,8 +299,10 @@ juce::String AudioAnalyzer::cacheKey (const juce::File& f, bool ai)
 void AudioAnalyzer::saveCache (const juce::String& key, const std::array<Slot, 3>& slots, double bpm)
 {
     const auto f = cacheDir().getChildFile (key + ".gcache");
-    f.deleteFile();
-    juce::FileOutputStream os (f);
+    const auto tmpFile = cacheDir().getChildFile (key + "." + juce::String::toHexString (juce::Random::getSystemRandom().nextInt64()) + ".tmp");   // se escribe aparte y se renombra: dos instancias o un cierre brusco no dejan un archivo a medias
+    tmpFile.deleteFile();
+    {
+    juce::FileOutputStream os (tmpFile);
     if (! os.openedOk()) return;
     os.writeInt (0x47524132);   // GRA2: igual que GRA1 + el pulso (BPM) de la cancion
     os.writeDouble (bpm);
@@ -322,6 +320,10 @@ void AudioAnalyzer::saveCache (const juce::String& key, const std::array<Slot, 3
             os.write (c.raw->buf.r.data(), c.raw->buf.r.size() * sizeof (float));
         }
     }
+    os.flush();
+    }
+    f.deleteFile();
+    if (! tmpFile.moveFileTo (f)) tmpFile.deleteFile();
 }
 
 bool AudioAnalyzer::loadCache (const juce::String& key, std::array<Slot, 3>& out, double* bpm)
@@ -345,6 +347,7 @@ bool AudioAnalyzer::loadCache (const juce::String& key, std::array<Slot, 3>& out
             c.raw = std::make_shared<Wave>();
             c.raw->buf.sr = is.readInt();
             const juce::int64 len = is.readInt64();
+            if (c.raw->buf.sr < 8000 || c.raw->buf.sr > 192000) return false;   // archivo danado
             if (len < 2 || len > 44100 * 4) return false;
             c.raw->buf.l.resize ((size_t) len);
             c.raw->buf.r.resize ((size_t) len);

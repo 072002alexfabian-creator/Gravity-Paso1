@@ -147,16 +147,26 @@ AudioBuf rescueLowEnd(const AudioBuf& perc, const AudioBuf& mix) {
     std::vector<float> lpl(mix.l.begin(), mix.l.begin() + (long)n), lpr(mix.r.begin(), mix.r.begin() + (long)n);
     const auto bq = dsp::Biquad::design(dsp::Biquad::LowPass, perc.sr, 150.0, 0.0, 0.7071);
     for (auto* v : {&lpl, &lpr}) { dsp::filterZeroPhase(*v, bq); dsp::filterZeroPhase(*v, bq); }
-    // envolvente de la banda grave en dB (ventana 256 muestras, salto 64)
-    const size_t W = 256, H = 64, nf = (n - W) / H;
+    // envolvente de la banda grave: seguidor de picos (ataque instantaneo, caida lenta de 60 ms). No depende de la fase de la onda, asi que un
+    // tono grave sostenido (bajo, 808) da una envolvente casi plana y NO se confunde con ataques; un bombo nuevo la sube de golpe.
+    const size_t H = 32;
+    const size_t nf = n / H;
     std::vector<float> db(nf);
-    for (size_t f = 0; f < nf; ++f) {
-        double e = 0;
-        for (size_t i = 0; i < W; ++i) { const double v = 0.5 * (lpl[f * H + i] + lpr[f * H + i]); e += v * v; }
-        db[f] = (float)(10.0 * std::log10(e / W + 1e-12));
+    {
+        const float rel = (float)std::exp(-1.0 / (0.060 * sr));
+        float env = 0.f;
+        for (size_t f = 0; f < nf; ++f) {
+            float peak = 0.f;
+            for (size_t i = f * H; i < (f + 1) * H; ++i) {
+                const float v = std::fabs(0.5f * (lpl[i] + lpr[i]));
+                env = std::max(v, env * rel);
+                peak = env;
+            }
+            db[f] = 20.0f * std::log10(peak + 1e-9f);
+        }
     }
-    const int lag = (int)(0.009 * sr / H);                      // ~9 ms: ancho de una subida de ataque
-    const int nb = (int)(0.011 * sr / H) + 1;                   // vecindario del maximo local
+    const int lag = std::max(1, (int)(0.012 * sr / H));         // la subida se mide en 12 ms
+    const int nb = std::max(1, (int)(0.012 * sr / H));          // vecindario del maximo local
     std::vector<float> flux(nf, 0.f);
     for (size_t f = (size_t)lag; f < nf; ++f) flux[f] = std::max(0.f, db[f] - db[f - (size_t)lag]);
     std::vector<size_t> onsets;
@@ -169,12 +179,12 @@ AudioBuf rescueLowEnd(const AudioBuf& perc, const AudioBuf& mix) {
         if (!onsets.empty() && pos - onsets.back() < (size_t)(0.080 * sr)) continue;
         onsets.push_back(pos);
     }
-    const size_t pre = (size_t)(0.004 * sr), hold = (size_t)(0.060 * sr), fall = (size_t)(0.160 * sr);
+    const size_t pre = (size_t)(0.008 * sr), hold = (size_t)(0.060 * sr), fall = (size_t)(0.160 * sr);
     for (size_t o : onsets) {
         const size_t a = o > pre ? o - pre : 0, b = std::min(n, o + hold + fall);
         for (size_t i = a; i < b; ++i) {
             float g = 1.f;
-            if (i < o) g = 1.f - (float)(o - i) / (float)pre;                                  // subida de 4 ms
+            if (i < o) g = 1.f - (float)(o - i) / (float)pre;                                  // subida de 8 ms
             else if (i > o + hold) g = 1.f - (float)(i - o - hold) / (float)fall;              // cola
             out.l[i] += g * lpl[i];
             out.r[i] += g * lpr[i];
@@ -208,6 +218,7 @@ std::vector<DrumHit> analyzeTile(const AudioBuf& stem, const Tile& tile, const A
             const size_t s1 = std::min(n, s0 + (size_t)(0.080 * stem.sr));
             if (s1 > s0 + 64) {
                 const double rAll = energy(stemMono, s0, s1) / (energy(mixMono, s0, s1) + 1e-12);
+                if (rAll < 0.01) continue;   // el stem percusivo es < 1 % de la mezcla (-20 dB): es residuo del separador (un bajo sostenido, un tono), no un golpe
                 float pur = sat((float)rAll / 0.40f);   // >= 40 % de la energia de la mezcla = el golpe suena casi solo
                 if (h.type == 0) {   // kick: lo que importa es que el GRAVE de la mezcla sea del kick y no del bajo
                     const double rLow = energy(stemLow, s0, s1) / (energy(mixLow, s0, s1) + 1e-12);
@@ -440,7 +451,7 @@ static int consolidateInto(DrumHit& pick, const std::vector<DrumHit>& all) {
     return (int)ok.size() + 1;
 }
 
-std::vector<DrumHit> HitPool::best(int type, int n) const {
+std::vector<DrumHit> HitPool::best(int type, int n, bool consolidate) const {
     std::vector<DrumHit> all;
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -480,7 +491,7 @@ std::vector<DrumHit> HitPool::best(int type, int n) const {
         cand = std::move(kept);
     }
     if ((int)cand.size() > n) cand.resize((size_t)n);
-    for (auto& h : cand) h.merged = consolidateInto(h, all);   // un one-shot sale de todos los golpes iguales, no de uno
+    if (consolidate) for (auto& h : cand) h.merged = consolidateInto(h, all);   // un one-shot sale de todos los golpes iguales, no de uno
     return cand;
 }
 

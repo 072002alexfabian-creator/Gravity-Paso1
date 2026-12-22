@@ -137,7 +137,7 @@ AudioBuf finishShot (const Wave& w, const Marks& m, float clean, int soundType)
     float pk = 1.0e-9f, pkDry = 1.0e-9f;
     for (size_t i = 0; i < len; ++i) pk = std::max ({ pk, std::abs (out.l[i]), std::abs (out.r[i]) });
     for (size_t i = 0; i < len; ++i) pkDry = std::max ({ pkDry, std::abs (dry.l[i]), std::abs (dry.r[i]) });
-    const float g = std::min (pkDry, 0.989f) / pk;
+    const float g = std::min (3.0f, std::min (pkDry, 0.989f) / pk);   // tope +9.5 dB: si el procesado deja casi nada, no se amplifica ruido
     for (size_t i = 0; i < len; ++i) { out.l[i] *= g; out.r[i] *= g; }
     return out;
 }
@@ -165,8 +165,10 @@ std::unique_ptr<Clip> makeClip (const AudioBuf& out, double hostRate)
     c->audio.clear();
     for (int ch = 0; ch < 2; ++ch)
     {
+        std::vector<float> src ((ch == 0 ? out.l : out.r));
+        src.resize (src.size() + 64, 0.0f);   // relleno: el interpolador puede leer unas muestras mas alla del final
         juce::LagrangeInterpolator li;
-        li.process (ratio, (ch == 0 ? out.l : out.r).data(), c->audio.getWritePointer (ch), nOut);
+        li.process (ratio, src.data(), c->audio.getWritePointer (ch), nOut);
     }
     return c;
 }

@@ -10,6 +10,7 @@
 
 namespace gravity
 {
+constexpr int kKickCount = 20;                  // este plugin: los 20 mejores kicks de toda la cancion
 constexpr int kPeakBin = 32;                     // muestras por bloque de picos
 constexpr juce::int64 kMinHitSamples = 88;        // 2 ms
 

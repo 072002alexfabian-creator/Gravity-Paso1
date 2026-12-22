@@ -72,7 +72,7 @@ int main(int argc, char** argv) {
     static const char* names[3] = {"KICK", "SNARE", "CLAP"};
     int problems = 0;
     for (int t = 0; t < 3; ++t) {
-        auto best = pool.best(t, 5);
+        auto best = pool.best(t, t == 0 ? 20 : 5);
         std::printf("\n%s: %d detectados, %zu elegidos\n", names[t], pool.found(t), best.size());
         if (best.size() < 5) { std::printf("  PROBLEMA: menos de 5 candidatos\n"); ++problems; }
         int i = 0;
