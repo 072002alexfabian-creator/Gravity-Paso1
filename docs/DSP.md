@@ -135,3 +135,15 @@ Pruebas de borde del motor (sin cuelgues ni NaN): silencio 30 s, ruido blanco, t
 ## Consolidacion y pegada del kick
 Al combinar golpes iguales por mediana, los primeros 12 ms (el clic de ataque) se conservan SIEMPRE del golpe real elegido,
 con un cruce de 4 ms hacia la mediana. Alinear por el cuerpo grave desalineaba el clic y lo borraba (kick sin pegada).
+
+## Pulido automatico del kick (polishKick)
+Solo en el resultado final: quita continua y subsonicos (<25 Hz), deja el subgrave (<120 Hz) en mono y aplica un pasa-bajos
+de 7 kHz a la COLA (entra entre 14 y 24 ms; el clic inicial no se toca). Todo en fase cero.
+
+## Apertura rapida del plugin
+El constructor no toca disco ni DLLs: el estado de la IA se comprueba en un hilo y el modelo de 316 MB solo se carga
+(warmModel) cuando llega una cancion que usa IA, en paralelo a la fase clasica.
+
+## Orden de kicks: preferencia por cola completa
+En pickBest, para kicks, la puntuacion es `clean * (0.85 + 0.15 * min(1, duracion/0.35 s))`: a igual limpieza, gana el kick
+que suena completo (los cortados a ~170 ms por el siguiente golpe pierden el cuerpo grave de la cola).

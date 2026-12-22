@@ -197,6 +197,7 @@ private:
         if (haveFast) setBpm (cachedBpm);
         if (haveFast && ! ai) { show (fromSlots (cached, false), false, classicMode, classicInfo); return; }
         if (haveFast) show (fromSlots (cached, false), true, Mode::AiQueued);   // ya hay candidatos mientras la IA trabaja
+        if (ai) proc.warmModel();   // el modelo se carga ahora, en paralelo a la fase clasica (no al abrir el plugin)
 
         // 1) decodificar: el audio original estereo queda intacto; todo lo demas trabaja sobre copias
         AudioBuf song;
@@ -279,12 +280,16 @@ GravityProcessor::GravityProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true))
 {
     AudioAnalyzer::installFft();   // una sola FFT (juce::dsp::FFT) para detectar y clasificar
-    refreshAiStatus();
-    // precarga del modelo en segundo plano: cuando llega la primera cancion ya esta en memoria (el analisis no espera la carga)
-    if (AiDrums::status() == AiDrums::Status::Ready)
-    {
-        preloadThread = std::thread ([] { juce::String e; AiDrums::Separator::shared (e); });   // si ya esta cargado, vuelve al instante
-    }
+    // abrir el plugin no toca disco ni DLLs: el estado de la IA se comprueba en segundo plano y el modelo (316 MB)
+    // solo se carga cuando llega una cancion que de verdad lo usa (warmModel)
+    statusThread = std::thread ([this] { refreshAiStatus(); });
+}
+
+void GravityProcessor::warmModel()
+{
+    const juce::ScopedLock sl (preloadLock);
+    if (preloadThread.joinable()) return;   // ya cargandose / cargado
+    preloadThread = std::thread ([] { juce::String e; AiDrums::Separator::shared (e); });
 }
 
 void GravityProcessor::refreshAiStatus()
@@ -304,6 +309,7 @@ GravityProcessor::~GravityProcessor()
     for (auto& w : retiredWorkers) w->signalThreadShouldExit();
     worker.reset();
     retiredWorkers.clear();
+    if (statusThread.joinable()) statusThread.join();
     if (preloadThread.joinable()) preloadThread.join();   // un hilo suelto ejecutaria codigo de una DLL ya descargada
     delete pending.exchange (nullptr);
     delete active;

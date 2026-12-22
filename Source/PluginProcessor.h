@@ -96,6 +96,7 @@ private:
     friend class Worker;
 
     void refreshAiStatus();             // comprueba de verdad runtime y modelo (no se llama desde paint)
+    void warmModel();                   // carga el modelo de IA en segundo plano (una vez); lo llama el analisis, no la apertura
     void publishClip();                 // recorta + limpia el golpe actual y lo deja listo para el audio
     void notify() { if (onChanged) onChanged(); }
     static juce::String typeName (int t);
@@ -123,6 +124,8 @@ private:
     std::unique_ptr<Worker> worker;
     std::vector<std::unique_ptr<Worker>> retiredWorkers;   // analisis de canciones reemplazadas, terminando en segundo plano
     std::atomic<const void*> activeWorker { nullptr };
+    std::thread statusThread;            // comprueba runtime/modelo sin bloquear la apertura
+    juce::CriticalSection preloadLock;
     std::thread preloadThread;           // carga el modelo de IA en segundo plano; se espera al destruir el plugin (no puede sobrevivir a la DLL)
 
     // camino del audio sin bloqueos

@@ -402,7 +402,14 @@ std::vector<DrumHit> pickBest(const std::vector<DrumHit>& all, SoundType type, i
     for (const auto& h : all)
         if (h.type == t && !h.shot.empty() && h.clean >= kMinCleanliness) v.push_back(&h);
     if (found) *found = (int)v.size();   // solo cuentan los golpes que pasan el umbral de limpieza
-    std::sort(v.begin(), v.end(), [](const DrumHit* a, const DrumHit* b) { return a->clean > b->clean; });
+    // A igual limpieza gana el kick que suena COMPLETO: un golpe cortado a ~170 ms por el siguiente pierde el cuerpo grave de la cola
+    // (en las pruebas, el kick que mejor sonaba era justo uno con cola larga). Solo para kicks; empuje de hasta un 15 %.
+    const auto score = [t](const DrumHit* h) {
+        if (t != 0) return h->clean;
+        const float full = std::min(1.f, (float)h->shot.seconds() / 0.35f);
+        return h->clean * (0.85f + 0.15f * full);
+    };
+    std::sort(v.begin(), v.end(), [&](const DrumHit* a, const DrumHit* b) { return score(a) > score(b); });
     std::vector<DrumHit> out;
     for (const auto* h : v) {
         bool ok = true;

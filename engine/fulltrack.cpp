@@ -460,6 +460,38 @@ static int consolidateInto(DrumHit& pick, const std::vector<DrumHit>& all) {
     return (int)ok.size() + 1;
 }
 
+// Pulido automatico del kick final: quita continua y subsonicos, deja el subgrave en mono y limpia los agudos de la COLA
+// (restos de la mezcla). El clic de los primeros 14 ms no se toca. Fase cero: no mueve ningun transitorio.
+static void polishKick(AudioBuf& a) {
+    const size_t n = a.size();
+    if (n < 2048) return;
+    const double sr = (double)a.sr;
+    double dcl = 0, dcr = 0; const size_t tail0 = n * 3 / 4;
+    for (size_t i = tail0; i < n; ++i) { dcl += a.l[i]; dcr += a.r[i]; }
+    dcl /= (double)(n - tail0); dcr /= (double)(n - tail0);
+    for (size_t i = 0; i < n; ++i) { a.l[i] -= (float)dcl; a.r[i] -= (float)dcr; }
+    const dsp::Biquad hp = dsp::Biquad::design(dsp::Biquad::HighPass, sr, 25.0, 0, 0.707);
+    dsp::filterZeroPhase(a.l, hp); dsp::filterZeroPhase(a.r, hp);
+    // subgrave (<120 Hz) en mono: mas firme y compatible
+    const dsp::Biquad lp = dsp::Biquad::design(dsp::Biquad::LowPass, sr, 120.0, 0, 0.707);
+    std::vector<float> ll = a.l, lr = a.r;
+    dsp::filterZeroPhase(ll, lp); dsp::filterZeroPhase(lr, lp);
+    for (size_t i = 0; i < n; ++i) {
+        const float m = 0.5f * (ll[i] + lr[i]);
+        a.l[i] += m - ll[i]; a.r[i] += m - lr[i];
+    }
+    // agudos de la cola: pasa-bajos a 7 kHz que entra entre 14 y 24 ms
+    const dsp::Biquad lp2 = dsp::Biquad::design(dsp::Biquad::LowPass, sr, 7000.0, 0, 0.707);
+    std::vector<float> fl = a.l, fr = a.r;
+    dsp::filterZeroPhase(fl, lp2); dsp::filterZeroPhase(fr, lp2);
+    const size_t s0 = (size_t)(0.014 * sr), s1 = (size_t)(0.024 * sr);
+    for (size_t i = s0; i < n; ++i) {
+        const float w = i >= s1 ? 1.f : (float)(i - s0) / (float)(s1 - s0);
+        a.l[i] = (1.f - w) * a.l[i] + w * fl[i];
+        a.r[i] = (1.f - w) * a.r[i] + w * fr[i];
+    }
+}
+
 std::vector<DrumHit> HitPool::best(int type, int n, bool consolidate) const {
     std::vector<DrumHit> all;
     {
@@ -521,6 +553,7 @@ std::vector<DrumHit> HitPool::best(int type, int n, bool consolidate) const {
         cand = std::move(sel);
     }
     if (consolidate) for (auto& h : cand) h.merged = consolidateInto(h, all);   // un one-shot sale de todos los golpes iguales, no de uno
+    if (consolidate && type == 0) for (auto& h : cand) polishKick(h.shot);   // pulido final del kick
     return cand;
 }
 
