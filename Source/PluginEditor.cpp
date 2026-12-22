@@ -287,9 +287,11 @@ void GravityEditor::paintWell (juce::Graphics& g, const Skin& s, const GravityPr
 
     if (v.status == St::Working || (v.status == St::Ready && v.refining))   // analizando: tarjeta grande con barra, tambien con candidatos ya listos
     {
-        g.setColour (kLime);
-        g.setFont (titleFont (20.f));
-        g.drawText ((v.text.isEmpty() ? U8 ("ANALIZANDO") : v.text) + " " + juce::String ((int) std::round (v.progress * 100.f)) + " %", Rc (r.getX(), r.getY() + 22.f, r.getWidth(), 30.f), juce::Justification::centred, true);
+        {   // verde con contorno negro: se lee igual sobre el pozo claro y sobre el oscuro
+            const auto ft = titleFont (20.f);
+            const juce::String label = (v.text.isEmpty() ? U8 ("ANALIZANDO") : v.text) + " " + juce::String ((int) std::round (v.progress * 100.f)) + " %";
+            strokedText (g, label, ft, r.getCentreX() - textWidth (ft, label) * 0.5f, r.getY() + 43.f, kLime, kInk, 4.f);
+        }
         const Rc bar (r.getCentreX() - 150.f, r.getY() + 62.f, 300.f, 14.f);
         g.setColour (s.dash == kInk ? kSlate : kTrack);
         g.fillRoundedRectangle (bar, 7.f);

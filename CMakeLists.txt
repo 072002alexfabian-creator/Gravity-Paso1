@@ -42,7 +42,7 @@ if(GRAVITY_BUILD_PLUGIN)
         set(_gv_name "Gravity Kick Lite")
         set(_gv_code Grv3)
     else()
-        set(_gv_name "Gravity Kick")
+        set(_gv_name "Gravity")   # el Full mantiene el nombre "Gravity": asi tambien compila con la copia vieja del workflow
         set(_gv_code Grv2)
     endif()
 

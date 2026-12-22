@@ -34,6 +34,6 @@ Detalles del motor: `docs/DSP.md`.
 ## Dos versiones
 
 - **Gravity Kick Lite** (unos 8-10 MB): sin IA ni modelo. Analisis rapido: primer kick en menos de 1 s. Sin boton IA.
-- **Gravity Kick** (Full, ~330 MB por el modelo): con IA y boton IA (analisis profundo de toda la cancion).
+- **Gravity** (Full, ~330 MB por el modelo): con IA y boton IA (analisis profundo de toda la cancion).
 
 El CI compila las dos (`matrix` en `.github/workflows/build.yml`) y publica un artefacto por version.

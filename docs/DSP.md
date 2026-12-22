@@ -131,3 +131,7 @@ Pruebas de borde del motor (sin cuelgues ni NaN): silencio 30 s, ruido blanco, t
 - Boton **IA** (arriba, junto a NEGRO/CLARO): `GravityProcessor::deepAnalyze()` lanza un segundo analisis con la IA sobre TODA la cancion (`analyzeAi(..., deep=true)`: sin tope de tiempo ni parada temprana). Corre con prioridad de hilo baja, no borra los kicks que ya estan en pantalla, se cancela con la pastilla de progreso y su resultado se guarda en cache (`keyAi + "d"`).
 - Recursos: ONNX Runtime usa como maximo 4 hilos (`min(4, nucleos/2)`) y el analisis clasico como maximo 4.
 - Variedad: `HitPool::best` elige primero el kick mas limpio de cada sonido distinto (distancia de firma espectral >= 0.06) y rellena por limpieza si faltan.
+
+## Consolidacion y pegada del kick
+Al combinar golpes iguales por mediana, los primeros 12 ms (el clic de ataque) se conservan SIEMPRE del golpe real elegido,
+con un cruce de 4 ms hacia la mediana. Alinear por el cuerpo grave desalineaba el clic y lo borraba (kick sin pegada).

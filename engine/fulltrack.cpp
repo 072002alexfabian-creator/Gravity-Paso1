@@ -447,6 +447,15 @@ static int consolidateInto(DrumHit& pick, const std::vector<DrumHit>& all) {
         auto med = [](std::vector<float>& v) { std::nth_element(v.begin(), v.begin() + (long)v.size() / 2, v.end()); return v[v.size() / 2]; };
         out.l[i] = med(vl); out.r[i] = med(vr);
     }
+    // El ataque (clic) se queda SIEMPRE del golpe real elegido: promediar golpes alineados por el cuerpo grave desalinea el clic
+    // y lo borra (el kick quedaba "sin pegada"). Solo el cuerpo y la cola se limpian con la mediana.
+    const size_t atk = std::min(n, (size_t)(0.012 * sr)), xf = std::min(n - atk, (size_t)(0.004 * sr));
+    for (size_t i = 0; i < atk; ++i) { out.l[i] = P.l[i]; out.r[i] = P.r[i]; }
+    for (size_t i = 0; i < xf; ++i) {
+        const float w = (float)(i + 1) / (float)(xf + 1);
+        out.l[atk + i] = (1.f - w) * P.l[atk + i] + w * out.l[atk + i];
+        out.r[atk + i] = (1.f - w) * P.r[atk + i] + w * out.r[atk + i];
+    }
     pick.shot = std::move(out);
     return (int)ok.size() + 1;
 }
