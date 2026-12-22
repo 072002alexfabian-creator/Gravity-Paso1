@@ -48,6 +48,7 @@ public:
         float clean = 1.0f;
         bool dark = false;
         bool aiWanted = true, aiRuntime = false;
+        bool deepRunning = false, deepDone = false;   // boton IA: analisis profundo en curso / terminado
         std::shared_ptr<const gravity::Wave> wave;   // golpe actual (sin marcar) para dibujar
         gravity::Marks marks;
         double shotMs = 0;
@@ -65,6 +66,7 @@ public:
     void setMarks (const gravity::Marks& m);
     void setDark (bool d);
     void setAiWanted (bool b);
+    void deepAnalyze();           // boton IA: IA sobre toda la cancion
     void preview (float velocity = 1.0f);
     juce::File exportCurrent();   // WAV 24 bits / 44.1 kHz listo para arrastrar
     View getView() const;
@@ -103,6 +105,8 @@ private:
     int tab = 0;
     float clean = 1.0f;
     bool dark = false, aiWanted = true;
+    bool deepRunning = false, deepDone = false;
+    juce::File currentFile;
     Status status = Status::Empty;
     bool refining = false;
     bool userTouched = false;           // el usuario ya eligio / edito un golpe: se conserva aunque cambie el orden

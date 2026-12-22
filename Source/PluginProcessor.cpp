@@ -25,7 +25,7 @@ constexpr int kAiMaxTiles = 4;    // bloques que procesa la IA (los de mas percu
 class GravityProcessor::Worker : public juce::Thread
 {
 public:
-    Worker (GravityProcessor& p, juce::File f, bool ai) : juce::Thread ("Gravity analisis"), proc (p), file (std::move (f)), useAi (ai) {}
+    Worker (GravityProcessor& p, juce::File f, bool ai, bool deepMode = false) : juce::Thread ("Gravity analisis"), proc (p), file (std::move (f)), useAi (ai), deep (deepMode) {}
     ~Worker() override { stopThread (30000); }
 
     void run() override
@@ -37,6 +37,7 @@ public:
             const juce::ScopedLock sl (proc.lock);
             if (proc.status == Status::Working) { proc.status = Status::Empty; proc.text = {}; }   // cancelado antes de tener resultados
             proc.refining = false;
+            proc.deepRunning = false;
         }
         catch (const std::exception& e) { fail (juce::String ("Error: ") + e.what()); }
         catch (...) { fail ("Error inesperado al analizar la cancion."); }
@@ -50,6 +51,7 @@ private:
     GravityProcessor& proc;
     juce::File file;
     bool useAi;
+    bool deep;   // analisis profundo: IA sobre toda la cancion (lo pide el boton IA)
 
     bool cancelled() const { return threadShouldExit(); }
     bool stale() const { return proc.activeWorker.load() != this; }   // ya se arrastro otra cancion: este analisis no toca la pantalla
@@ -69,6 +71,7 @@ private:
         const juce::ScopedLock sl (proc.lock);
         proc.status = Status::Error;
         proc.refining = false;
+        proc.deepRunning = false;
         proc.text = msg;
     }
     void setBpm (double b)
@@ -135,21 +138,41 @@ private:
         return s;
     }
 
+    void markDeep (bool done)
+    {
+        if (stale()) return;
+        const juce::ScopedLock sl (proc.lock);
+        proc.deepRunning = false;
+        proc.deepDone = done;
+    }
+
     void work()
     {
         if (stale()) return;
         {
             const juce::ScopedLock sl (proc.lock);
-            proc.status = Status::Working;
-            proc.refining = false;
-            proc.progress = 0;
-            proc.coverage = 0;
-            proc.aiPct = 0;
-            proc.userTouched = false;
-            proc.bpm = 0;
-            proc.text = U8 ("LEYENDO CANCIÓN");
-            proc.songName = file.getFileNameWithoutExtension();
-            for (auto& s : proc.slots) s = Slot();
+            if (deep)   // el analisis profundo trabaja con los kicks ya en pantalla: no se borran hasta que haya algo mejor
+            {
+                proc.refining = true;
+                proc.deepRunning = true;
+                proc.progress = 0;
+                proc.text = U8 ("IA PROFUNDA");
+            }
+            else
+            {
+                proc.status = Status::Working;
+                proc.refining = false;
+                proc.progress = 0;
+                proc.coverage = 0;
+                proc.aiPct = 0;
+                proc.userTouched = false;
+                proc.bpm = 0;
+                proc.deepRunning = false;
+                proc.deepDone = false;
+                proc.text = U8 ("LEYENDO CANCIÓN");
+                proc.songName = file.getFileNameWithoutExtension();
+                for (auto& s : proc.slots) s = Slot();
+            }
         }
         proc.notify();
 
@@ -165,9 +188,12 @@ private:
         std::array<Slot, 3> cached;
         double cachedBpm = 0;
         const auto keyAi = AudioAnalyzer::cacheKey (file, true), keyFast = AudioAnalyzer::cacheKey (file, false);
-        if (ai && AudioAnalyzer::loadCache (keyAi, cached, &cachedBpm)) { setBpm (cachedBpm); show (fromSlots (cached, true), false, Mode::AiDone); return; }
-        if (ai && AudioAnalyzer::loadCache (keyAi + "p", cached, &cachedBpm)) { setBpm (cachedBpm); show (fromSlots (cached, true), false, Mode::AiPartial); return; }
-        const bool haveFast = AudioAnalyzer::loadCache (keyFast, cached, &cachedBpm);
+        const auto keyDeep = keyAi + "d";
+        if (ai && AudioAnalyzer::loadCache (keyDeep, cached, &cachedBpm)) { setBpm (cachedBpm); show (fromSlots (cached, true), false, Mode::AiDone); markDeep (true); return; }
+        if (deep && ! ai) { markDeep (false); return; }
+        if (! deep && ai && AudioAnalyzer::loadCache (keyAi, cached, &cachedBpm)) { setBpm (cachedBpm); show (fromSlots (cached, true), false, Mode::AiDone); return; }
+        if (! deep && ai && AudioAnalyzer::loadCache (keyAi + "p", cached, &cachedBpm)) { setBpm (cachedBpm); show (fromSlots (cached, true), false, Mode::AiPartial); return; }
+        const bool haveFast = ! deep && AudioAnalyzer::loadCache (keyFast, cached, &cachedBpm);
         if (haveFast) setBpm (cachedBpm);
         if (haveFast && ! ai) { show (fromSlots (cached, false), false, classicMode, classicInfo); return; }
         if (haveFast) show (fromSlots (cached, false), true, Mode::AiQueued);   // ya hay candidatos mientras la IA trabaja
@@ -194,9 +220,10 @@ private:
         set (0.0f, U8 ("SEPARANDO PERCUSIÓN"));
         const bool okClassic = AudioAnalyzer::analyzeClassic (song, tiles, order, pool, stop, prog, [&] (const Snap& s)
         {
-            if (! haveFast) show (s, true, whileClassic);
+            if (! haveFast && ! deep) show (s, true, whileClassic);
         });
         if (! okClassic && stale()) return;   // se arrastro otra cancion: no se toca la pantalla
+        if (! okClassic && deep) { markDeep (false); return; }   // el analisis profundo cancelado no toca los kicks ya en pantalla
         if (! okClassic)   // cancelado: se conserva lo que ya se analizo, rotulado como parcial (cobertura < 100 %)
         {
             if (pool.tilesDone() > 0 && ! haveFast)
@@ -210,21 +237,35 @@ private:
             return;
         }
         Snap classicSnap = AudioAnalyzer::snapshot (pool);
-        AudioAnalyzer::saveCache (keyFast, classicSnap.slots, bpmShown);
-        if (! ai) { show (classicSnap, false, classicMode, classicInfo); return; }
-        show (classicSnap, true, Mode::AiRunning);
+        if (! deep)
+        {
+            AudioAnalyzer::saveCache (keyFast, classicSnap.slots, bpmShown);
+            if (! ai) { show (classicSnap, false, classicMode, classicInfo); return; }
+            show (classicSnap, true, Mode::AiRunning);
+        }
+        else if (! ai) { markDeep (false); return; }
 
         // 4) IA: HT-Demucs solo en el stem de bateria, bloque a bloque; cada bloque listo reemplaza al clasico
         juce::String note;
         // presupuesto: los kAiMaxTiles bloques con mas percusion (unos 80 s de cancion); si la cancion es mas corta, entera
         int aiDone = 0;
-        const bool okAi = AudioAnalyzer::analyzeAi (song, tiles, order, pool, stop, prog, [&] (const Snap& s) { show (s, true, Mode::AiRunning); }, note, kAiMaxTiles, &aiDone);
+        const bool okAi = AudioAnalyzer::analyzeAi (song, tiles, order, pool, stop, prog, [&] (const Snap& s) { show (s, true, Mode::AiRunning); }, note,
+                                                    deep ? (int) tiles.size() : kAiMaxTiles, &aiDone, deep);
         if (okAi)
         {
             const bool partial = aiDone < (int) tiles.size();
             const Snap aiSnap = AudioAnalyzer::snapshot (pool);
-            AudioAnalyzer::saveCache (partial ? keyAi + "p" : keyAi, aiSnap.slots, bpmShown);
+            AudioAnalyzer::saveCache (deep && ! partial ? keyDeep : partial ? keyAi + "p" : keyAi, aiSnap.slots, bpmShown);
             show (aiSnap, false, partial ? Mode::AiPartial : Mode::AiDone);
+            if (deep) markDeep (! partial);
+            return;
+        }
+        if (deep)   // cancelado o fallo a medias: se queda lo que la IA ya analizo (cobertura parcial), no se vuelve al clasico
+        {
+            if (pool.tilesAi() > 0 && stale() == false)
+                show (AudioAnalyzer::snapshot (pool), false, Mode::AiPartial);
+            markDeep (false);
+            if (! cancelled() && ! note.isEmpty()) { const juce::ScopedLock sl (proc.lock); proc.aiError = note; proc.mode = Mode::AiFailed; }
             return;
         }
         pool.dropAi();   // a medias no cuenta como IA: vuelven los candidatos clasicos, rotulados como tales
@@ -294,10 +335,33 @@ void GravityProcessor::loadSong (const juce::File& f)
                                           [] (const std::unique_ptr<Worker>& w) { return ! w->isThreadRunning(); }),
                           retiredWorkers.end());
     bool ai;
-    { const juce::ScopedLock sl (lock); ai = aiWanted; }
+    { const juce::ScopedLock sl (lock); ai = aiWanted; currentFile = f; }
     worker = std::make_unique<Worker> (*this, f, ai);
     activeWorker.store (worker.get());
     worker->startThread();
+}
+
+// Boton IA: analisis profundo de TODA la cancion con la IA (mas lento, mas limpio). Corre con prioridad baja para no molestar al DAW.
+void GravityProcessor::deepAnalyze()
+{
+    juce::File f;
+    {
+        const juce::ScopedLock sl (lock);
+        if (deepRunning || status != Status::Ready || ! currentFile.existsAsFile()) return;
+        f = currentFile;
+    }
+    if (AiDrums::status() != AiDrums::Status::Ready) return;
+    if (worker != nullptr)
+    {
+        worker->signalThreadShouldExit();
+        retiredWorkers.push_back (std::move (worker));
+    }
+    retiredWorkers.erase (std::remove_if (retiredWorkers.begin(), retiredWorkers.end(),
+                                          [] (const std::unique_ptr<Worker>& w) { return ! w->isThreadRunning(); }),
+                          retiredWorkers.end());
+    worker = std::make_unique<Worker> (*this, f, true, true);
+    activeWorker.store (worker.get());
+    worker->startThread (juce::Thread::Priority::low);
 }
 
 void GravityProcessor::cancelWork()
@@ -312,6 +376,7 @@ GravityProcessor::View GravityProcessor::getView() const
     v.status = status; v.refining = refining; v.mode = mode; v.aiStatus = aiStatusCached; v.aiError = aiError; v.progress = progress; v.text = text; v.song = songName;
     v.coverage = coverage; v.aiPct = aiPct; v.bpm = bpm; v.aiInfo = aiInfoCached; v.tab = tab; v.clean = clean; v.dark = dark; v.aiWanted = aiWanted;
     v.aiRuntime = AiDrums::runtimeAvailable();
+    v.deepRunning = deepRunning; v.deepDone = deepDone;
     for (int t = 0; t < 3; ++t) v.found[t] = slots[(size_t) t].found;
     const auto& s = slots[(size_t) tab];
     v.count = (int) s.c.size();

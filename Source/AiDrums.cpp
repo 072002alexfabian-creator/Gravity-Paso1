@@ -166,7 +166,7 @@ std::unique_ptr<Separator> Separator::open(juce::String& err) {
     if (!chk(m.api->CreateEnv(ORT_LOGGING_LEVEL_ERROR, "Gravity", &m.env))) return nullptr;
     if (!chk(m.api->CreateSessionOptions(&m.opts))) return nullptr;
     const int hc = (int)std::thread::hardware_concurrency();
-    if (!chk(m.api->SetIntraOpNumThreads(m.opts, std::max(2, std::min(16, hc - 1))))) return nullptr;
+    if (!chk(m.api->SetIntraOpNumThreads(m.opts, std::max(2, std::min(4, hc / 2))))) return nullptr;
     if (!chk(m.api->SetSessionGraphOptimizationLevel(m.opts, ORT_ENABLE_ALL))) return nullptr;
 #ifdef _WIN32
     if (!chk(m.api->CreateSession(m.env, model.getFullPathName().toWideCharPointer(), m.opts, &m.sess))) return nullptr;

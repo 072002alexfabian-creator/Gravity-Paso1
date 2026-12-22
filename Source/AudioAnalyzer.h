@@ -50,7 +50,7 @@ public:
     // Fase 2: HT-Demucs (solo el stem de bateria), un bloque cada vez. false = cancelado o fallo ('note' dice por que).
     static bool analyzeAi (const gravity::AudioBuf& song, const std::vector<gravity::Tile>& tiles, const std::vector<int>& order,
                            gravity::HitPool& pool, const Cancel&, const Progress&, const OnSnapshot&, juce::String& note,
-                           int maxTiles = 1 << 20, int* tilesDone = nullptr);
+                           int maxTiles = 1 << 20, int* tilesDone = nullptr, bool deep = false);   // deep: toda la cancion, sin tope de tiempo ni parada temprana
 
     // consolidate=false: vista previa rapida durante el analisis (sin promedio coherente); true = resultado final
     static Snapshot snapshot (const gravity::HitPool&, bool consolidate = true);

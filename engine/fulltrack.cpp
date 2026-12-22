@@ -490,7 +490,27 @@ std::vector<DrumHit> HitPool::best(int type, int n, bool consolidate) const {
         for (size_t i = 0; i < cand.size(); ++i) if (!drop[i]) kept.push_back(std::move(cand[i]));
         cand = std::move(kept);
     }
-    if ((int)cand.size() > n) cand.resize((size_t)n);
+    if ((int)cand.size() > n) {   // variedad: primero el mas limpio de cada sonido distinto; si faltan, se rellena por limpieza
+        std::vector<std::array<float, 6>> sg;
+        for (const auto& h : cand) sg.push_back(signatureOf(h.shot));
+        std::vector<char> take(cand.size(), 0);
+        std::vector<size_t> kept;
+        for (size_t i = 0; i < cand.size() && (int)kept.size() < n; ++i) {
+            bool dup = false;
+            for (size_t k : kept) {
+                float d = 0.f;
+                for (int b = 0; b < 6; ++b) d += std::fabs(sg[i][b] - sg[k][b]);
+                if (d < 0.06f) { dup = true; break; }
+            }
+            if (!dup) { take[i] = 1; kept.push_back(i); }
+        }
+        for (size_t i = 0; i < cand.size() && (int)kept.size() < n; ++i)
+            if (!take[i]) { take[i] = 1; kept.push_back(i); }
+        std::sort(kept.begin(), kept.end());   // se conserva el orden por limpieza
+        std::vector<DrumHit> sel;
+        for (size_t i : kept) sel.push_back(std::move(cand[i]));
+        cand = std::move(sel);
+    }
     if (consolidate) for (auto& h : cand) h.merged = consolidateInto(h, all);   // un one-shot sale de todos los golpes iguales, no de uno
     return cand;
 }

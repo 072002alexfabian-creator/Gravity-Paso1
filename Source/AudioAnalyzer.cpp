@@ -198,7 +198,7 @@ bool AudioAnalyzer::analyzeClassic (const AudioBuf& song, const std::vector<Tile
     if (total == 1) return true;
 
     {
-        const int threads = juce::jlimit (1, 8, juce::SystemStats::getNumCpus() - 1);   // deja un nucleo libre para el DAW
+        const int threads = juce::jlimit (1, 4, juce::SystemStats::getNumCpus() - 1);   // deja un nucleo libre para el DAW
         juce::ThreadPool tp (threads);
         for (size_t k = 1; k < order.size(); ++k)
             tp.addJob ([&, idx = order[k]]
@@ -221,7 +221,7 @@ bool AudioAnalyzer::analyzeClassic (const AudioBuf& song, const std::vector<Tile
 // ------------------------------------------------------------------ fase 2: IA (HT-Demucs local), un bloque cada vez
 static constexpr double kAiBudgetSec = 9.0;    // segundos maximos de IA (tras cargar el modelo) antes de quedarse con lo analizado
 bool AudioAnalyzer::analyzeAi (const AudioBuf& song, const std::vector<Tile>& tiles, const std::vector<int>& order,
-                               HitPool& pool, const Cancel& cancel, const Progress& progress, const OnSnapshot& onSnapshot, juce::String& note, int maxTiles, int* tilesDone)
+                               HitPool& pool, const Cancel& cancel, const Progress& progress, const OnSnapshot& onSnapshot, juce::String& note, int maxTiles, int* tilesDone, bool deep)
 {
     // 100 % local: si falta el runtime o el modelo, 'note' dice exactamente que archivo falta. Nunca se descarga nada.
     progress (0.0f, U8 ("CARGANDO MODELO"));
@@ -241,8 +241,8 @@ bool AudioAnalyzer::analyzeAi (const AudioBuf& song, const std::vector<Tile>& ti
         if (cancel()) return false;
         if (done >= total) break;
         const double elapsed = std::chrono::duration<double> (std::chrono::steady_clock::now() - aiStart).count();
-        if (done >= 2 && elapsed > kAiBudgetSec) break;   // tope de tiempo real: el analisis no debe hacer esperar, valga la cancion que valga
-        if (done >= 2)   // parada temprana: ya hay 20 kicks limpios de la IA -> no hace falta seguir con Demucs
+        if (! deep && done >= 2 && elapsed > kAiBudgetSec) break;   // tope de tiempo real: el analisis no debe hacer esperar, valga la cancion que valga
+        if (! deep && done >= 2)   // parada temprana: ya hay 20 kicks limpios de la IA -> no hace falta seguir con Demucs
         {
             const auto b = pool.best (0, kKickCount, false);   // sin consolidar: solo se mira si ya hay 20 kicks limpios de IA
             if ((int) b.size() >= kKickCount && b.back().clean >= 0.55f) break;

@@ -124,3 +124,10 @@ Pruebas de borde del motor (sin cuelgues ni NaN): silencio 30 s, ruido blanco, t
 - `kKeepShotsPerType = 32` (antes 16) para tener de donde elegir 20.
 - Fundido: curva (1 - t)^1.6 (casi recta), dibujada igual en la onda.
 - Interfaz: titulo GRAVITY / KICK (KICK verde con contorno negro), pie sin textos fijos (lineas diagonales en el tema negro); solo se muestra el motivo si la IA falla. `kCacheVersion = 10`.
+
+### Boton IA (analisis profundo) y consumo de recursos
+
+- Al soltar una cancion: analisis rapido (primer kick en < 1 s, IA en 2-4 bloques con tope de 9 s). Es el modo por defecto.
+- Boton **IA** (arriba, junto a NEGRO/CLARO): `GravityProcessor::deepAnalyze()` lanza un segundo analisis con la IA sobre TODA la cancion (`analyzeAi(..., deep=true)`: sin tope de tiempo ni parada temprana). Corre con prioridad de hilo baja, no borra los kicks que ya estan en pantalla, se cancela con la pastilla de progreso y su resultado se guarda en cache (`keyAi + "d"`).
+- Recursos: ONNX Runtime usa como maximo 4 hilos (`min(4, nucleos/2)`) y el analisis clasico como maximo 4.
+- Variedad: `HitPool::best` elige primero el kick mas limpio de cada sonido distinto (distancia de firma espectral >= 0.06) y rellena por limpieza si faltan.

@@ -124,7 +124,7 @@ GravityEditor::Rc GravityEditor::rPrev() { return { 66.f, 271.f, 28.f, 28.f }; }
 GravityEditor::Rc GravityEditor::rNext() { return { 144.f, 271.f, 28.f, 28.f }; }
 GravityEditor::Rc GravityEditor::rTrack() { return { 232.f, 279.f, 104.f, 12.f }; }
 GravityEditor::Rc GravityEditor::rExport() { return { 394.f, 264.f, 148.f, 42.f }; }
-GravityEditor::Rc GravityEditor::rAi() { return { 292.f, 332.f, 250.f, 18.f }; }
+GravityEditor::Rc GravityEditor::rAi() { return { 406.f, 14.f, 52.f, 28.f }; }
 
 float GravityEditor::xOf (juce::int64 s, const Wave& w) const
 {
@@ -140,6 +140,7 @@ GravityEditor::Hit GravityEditor::hitTest (juce::Point<float> p, const GravityPr
 {
     using St = GravityProcessor::Status;
     if (rSkin().contains (p)) return Hit::Skin;
+    if (rAi().contains (p)) return Hit::AiPill;
     if (v.status != St::Working && juce::Rectangle<float> (190.f, 12.f, 260.f, 32.f).contains (p) && v.status == St::Ready) return Hit::Drop;
     const bool ready = v.status == St::Ready && v.wave != nullptr;
     if (ready)
@@ -148,7 +149,7 @@ GravityEditor::Hit GravityEditor::hitTest (juce::Point<float> p, const GravityPr
         if (rNext().contains (p)) return Hit::Next;
         if (rTrack().expanded (8.f, 12.f).contains (p)) return Hit::Clean;
         if (rExport().contains (p)) return Hit::Export;
-        if (v.refining && rWell().contains (p)) return Hit::Cancel;   // la tarjeta de progreso ocupa todo el pozo
+        if (v.refining && juce::Rectangle<float> (rWell().getCentreX() - 160.f, rWell().getY() + 4.f, 320.f, 20.f).contains (p)) return Hit::Cancel;   // solo la pastilla cancela: la onda se puede arrastrar mientras se afina
         const auto& m = v.marks;
         const auto& w = *v.wave;
         const float xs = xOf (m.start, w), xf = xOf (m.fadeStart, w), xe = xOf (m.end, w);
@@ -220,7 +221,14 @@ void GravityEditor::paintHeader (juce::Graphics& g, const Skin& s, const Gravity
     {
         g.setColour (s.text.withAlpha (0.75f));
         g.setFont (bodyFont (12.f));
-        g.drawText (v.song.toUpperCase(), juce::Rectangle<float> (190.f, 14.f, 260.f, 28.f), juce::Justification::centred, true);
+        g.drawText (v.song.toUpperCase(), juce::Rectangle<float> (190.f, 14.f, 210.f, 28.f), juce::Justification::centred, true);
+    }
+    {   // boton IA: analisis profundo. Apagado hasta que hay cancion; verde mientras trabaja o cuando ya termino
+        const bool can = v.status == GravityProcessor::Status::Ready && v.aiRuntime && v.aiStatus == AiDrums::Status::Ready;
+        g.beginTransparencyLayer (can || v.deepRunning ? 1.0f : 0.4f);
+        const bool lit = v.deepRunning || v.deepDone;
+        pill (g, rAi(), lit ? kLime : s.skinBg, kInk, 3.f, v.deepRunning ? U8 ("IA…") : juce::String ("IA"), 13.f, lit ? kInk : s.skinFg);
+        g.endTransparencyLayer();
     }
     pill (g, rSkin(), s.skinBg, kInk, 3.f, v.dark ? "CLARO" : "NEGRO", 12.f, s.skinFg);
 }
@@ -516,6 +524,7 @@ void GravityEditor::mouseDown (const juce::MouseEvent& e)
     switch (dragHit)
     {
         case Hit::Skin: proc.setDark (! v.dark); break;
+        case Hit::AiPill: proc.deepAnalyze(); break;   // IA: analisis profundo de toda la cancion
         case Hit::Tab0: case Hit::Tab1: case Hit::Tab2:
             if (v.status == GravityProcessor::Status::Ready) proc.setTab ((int) dragHit - (int) Hit::Tab0);
             break;
