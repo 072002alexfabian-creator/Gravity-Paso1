@@ -52,7 +52,8 @@ public:
                            gravity::HitPool& pool, const Cancel&, const Progress&, const OnSnapshot&, juce::String& note,
                            int maxTiles = 1 << 20, int* tilesDone = nullptr);
 
-    static Snapshot snapshot (const gravity::HitPool&);
+    // consolidate=false: vista previa rapida durante el analisis (sin promedio coherente); true = resultado final
+    static Snapshot snapshot (const gravity::HitPool&, bool consolidate = true);
 
     // Cache en disco por hash del archivo + modo del motor (IA si/no + version del analisis).
     static juce::String cacheKey (const juce::File&, bool ai);

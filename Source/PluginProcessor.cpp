@@ -20,7 +20,7 @@ juce::String GravityProcessor::typeName (int t) { return kNames[juce::jlimit (0,
 // ======================================================================= trabajo en segundo plano
 // Cancion completa: decodificar -> bloques (los de mas percusion primero) -> fase clasica en un ThreadPool ->
 // (si hay IA de verdad) fase HT-Demucs bloque a bloque. Cada bloque terminado mejora los candidatos en pantalla.
-constexpr int kAiMaxTiles = 6;    // bloques que procesa la IA (los de mas percusion): el resto queda en modo clasico
+constexpr int kAiMaxTiles = 4;    // bloques que procesa la IA (los de mas percusion): el resto queda en modo clasico
 
 class GravityProcessor::Worker : public juce::Thread
 {

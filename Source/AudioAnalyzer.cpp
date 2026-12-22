@@ -15,7 +15,7 @@
 
 using namespace gravity;
 
-static constexpr int kCacheVersion = 10;
+static constexpr int kCacheVersion = 11;
 #define U8(x) juce::String::fromUTF8 (x)
 
 bool AudioAnalyzer::decode (const juce::File& file, AudioBuf& song, const Cancel& cancel, const Progress& progress, juce::String& err)
@@ -70,7 +70,7 @@ bool AudioAnalyzer::decode (const juce::File& file, AudioBuf& song, const Cancel
 }
 
 // ------------------------------------------------------------------ resultados a pantalla
-AudioAnalyzer::Snapshot AudioAnalyzer::snapshot (const HitPool& pool)
+AudioAnalyzer::Snapshot AudioAnalyzer::snapshot (const HitPool& pool, bool consolidate)
 {
     Snapshot s;
     s.tiles = pool.tileCount();
@@ -80,7 +80,7 @@ AudioAnalyzer::Snapshot AudioAnalyzer::snapshot (const HitPool& pool)
     {
         auto& slot = s.slots[(size_t) t];
         slot.found = pool.found (t);
-        for (const auto& h : pool.best (t, kKickCount))
+        for (const auto& h : pool.best (t, kKickCount, consolidate))
         {
             Cand c;
             c.raw = std::make_shared<Wave>();
@@ -189,7 +189,7 @@ bool AudioAnalyzer::analyzeClassic (const AudioBuf& song, const std::vector<Tile
         if (d == 1 || d == total || now - lastShown > 150)
         {
             lastShown = now;
-            onSnapshot (snapshot (pool));
+            onSnapshot (snapshot (pool, false));
         }
     };
 
@@ -219,7 +219,7 @@ bool AudioAnalyzer::analyzeClassic (const AudioBuf& song, const std::vector<Tile
 }
 
 // ------------------------------------------------------------------ fase 2: IA (HT-Demucs local), un bloque cada vez
-static constexpr double kAiBudgetSec = 18.0;   // segundos maximos de IA (tras cargar el modelo) antes de quedarse con lo analizado
+static constexpr double kAiBudgetSec = 9.0;    // segundos maximos de IA (tras cargar el modelo) antes de quedarse con lo analizado
 bool AudioAnalyzer::analyzeAi (const AudioBuf& song, const std::vector<Tile>& tiles, const std::vector<int>& order,
                                HitPool& pool, const Cancel& cancel, const Progress& progress, const OnSnapshot& onSnapshot, juce::String& note, int maxTiles, int* tilesDone)
 {
@@ -242,7 +242,7 @@ bool AudioAnalyzer::analyzeAi (const AudioBuf& song, const std::vector<Tile>& ti
         if (done >= total) break;
         const double elapsed = std::chrono::duration<double> (std::chrono::steady_clock::now() - aiStart).count();
         if (done >= 2 && elapsed > kAiBudgetSec) break;   // tope de tiempo real: el analisis no debe hacer esperar, valga la cancion que valga
-        if (done >= 3)   // parada temprana: ya hay 5 candidatos limpios de IA de cada tipo -> no hace falta seguir con Demucs
+        if (done >= 2)   // parada temprana: ya hay 20 kicks limpios de la IA -> no hace falta seguir con Demucs
         {
             const auto b = pool.best (0, kKickCount, false);   // sin consolidar: solo se mira si ya hay 20 kicks limpios de IA
             if ((int) b.size() >= kKickCount && b.back().clean >= 0.55f) break;
@@ -265,7 +265,7 @@ bool AudioAnalyzer::analyzeAi (const AudioBuf& song, const std::vector<Tile>& ti
         pool.setTile (idx, analyzeTile (maskFromMix (seg, stem), t, &seg), true);   // sonido de la mezcla original, guiado por el stem   // este bloque pasa a salir de la IA
         ++done;
         if (tilesDone != nullptr) *tilesDone = done;
-        onSnapshot (snapshot (pool));
+        onSnapshot (snapshot (pool, false));
     }
     return true;
 }
@@ -338,7 +338,7 @@ bool AudioAnalyzer::loadCache (const juce::String& key, std::array<Slot, 3>& out
     {
         s.found = is.readInt();
         const int n = is.readInt();
-        if (n < 0 || n > 16) return false;
+        if (n < 0 || n > 64) return false;
         for (int i = 0; i < n; ++i)
         {
             Cand c;
