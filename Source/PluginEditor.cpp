@@ -140,7 +140,9 @@ GravityEditor::Hit GravityEditor::hitTest (juce::Point<float> p, const GravityPr
 {
     using St = GravityProcessor::Status;
     if (rSkin().contains (p)) return Hit::Skin;
+#if ! GRAVITY_LITE
     if (rAi().contains (p)) return Hit::AiPill;
+#endif
     if (v.status != St::Working && juce::Rectangle<float> (190.f, 12.f, 260.f, 32.f).contains (p) && v.status == St::Ready) return Hit::Drop;
     const bool ready = v.status == St::Ready && v.wave != nullptr;
     if (ready)
@@ -223,6 +225,7 @@ void GravityEditor::paintHeader (juce::Graphics& g, const Skin& s, const Gravity
         g.setFont (bodyFont (12.f));
         g.drawText (v.song.toUpperCase(), juce::Rectangle<float> (190.f, 14.f, 210.f, 28.f), juce::Justification::centred, true);
     }
+#if ! GRAVITY_LITE
     {   // boton IA: analisis profundo. Apagado hasta que hay cancion; verde mientras trabaja o cuando ya termino
         const bool can = v.status == GravityProcessor::Status::Ready && v.aiRuntime && v.aiStatus == AiDrums::Status::Ready;
         g.beginTransparencyLayer (can || v.deepRunning ? 1.0f : 0.4f);
@@ -230,6 +233,7 @@ void GravityEditor::paintHeader (juce::Graphics& g, const Skin& s, const Gravity
         pill (g, rAi(), lit ? kLime : s.skinBg, kInk, 3.f, v.deepRunning ? U8 ("IA…") : juce::String ("IA"), 13.f, lit ? kInk : s.skinFg);
         g.endTransparencyLayer();
     }
+#endif
     pill (g, rSkin(), s.skinBg, kInk, 3.f, v.dark ? "CLARO" : "NEGRO", 12.f, s.skinFg);
 }
 

@@ -18,7 +18,7 @@ El plugin **no descarga nada** cuando lo usas. La IA necesita dos archivos local
 | Archivo | Dónde |
 |---|---|
 | `onnxruntime.dll` | junto al plugin (la compilación lo copia) |
-| `htdemucs_ft_drums.onnx` (316 MB, licencia MIT) | dentro del bundle (`Gravity.vst3\Contents\Resources\models`), o en `%APPDATA%\Gravity\models`, o en `%ProgramData%\Gravity\Models` |
+| `htdemucs_ft_drums.onnx` (316 MB, licencia MIT) | dentro del bundle (`<plugin>.vst3\Contents\Resources\models`), o en `%APPDATA%\Gravity\models`, o en `%ProgramData%\Gravity\Models` |
 
 Si falta alguno, el pie dice qué (`IA: SIN RUNTIME` / `IA: FALTA EL MODELO` y el archivo exacto) y el análisis se hace con la
 separación percusiva clásica, indicada como `CLÁSICO`. `IA: ACTIVA (DEMUCS)` aparece solo cuando todos los bloques salieron del modelo.
@@ -30,3 +30,10 @@ Sube el repositorio a GitHub; la acción `build` genera `Gravity-VST3-Windows`. 
 plugin lo dice. ONNX Runtime también se baja en la configuración de CMake (3 intentos); sin él el build sale sin IA y lo indica.
 
 Detalles del motor: `docs/DSP.md`.
+
+## Dos versiones
+
+- **Gravity Kick Lite** (unos 8-10 MB): sin IA ni modelo. Analisis rapido: primer kick en menos de 1 s. Sin boton IA.
+- **Gravity Kick** (Full, ~330 MB por el modelo): con IA y boton IA (analisis profundo de toda la cancion).
+
+El CI compila las dos (`matrix` en `.github/workflows/build.yml`) y publica un artefacto por version.

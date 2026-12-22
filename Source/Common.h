@@ -8,6 +8,10 @@
 
 #include "../engine/gravity_engine.h"
 
+#ifndef GRAVITY_LITE
+ #define GRAVITY_LITE 0   // 1 = version ligera sin IA (la define CMake con -DGRAVITY_LITE=ON)
+#endif
+
 namespace gravity
 {
 constexpr int kKickCount = 20;                  // este plugin: los 20 mejores kicks de toda la cancion

@@ -336,6 +336,9 @@ void GravityProcessor::loadSong (const juce::File& f)
                           retiredWorkers.end());
     bool ai;
     { const juce::ScopedLock sl (lock); ai = aiWanted; currentFile = f; }
+#if GRAVITY_LITE
+    ai = false;   // version ligera: solo analisis rapido, sin IA
+#endif
     worker = std::make_unique<Worker> (*this, f, ai);
     activeWorker.store (worker.get());
     worker->startThread();

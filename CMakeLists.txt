@@ -36,12 +36,22 @@ if(GRAVITY_BUILD_PLUGIN)
         GIT_SHALLOW TRUE)
     FetchContent_MakeAvailable(juce)
 
+    # Dos versiones del mismo codigo: FULL (con IA, ~330 MB por el modelo) y LITE (sin IA, pocos MB)
+    option(GRAVITY_LITE "Version ligera: sin IA ni modelo" OFF)
+    if(GRAVITY_LITE)
+        set(_gv_name "Gravity Kick Lite")
+        set(_gv_code Grv3)
+    else()
+        set(_gv_name "Gravity Kick")
+        set(_gv_code Grv2)
+    endif()
+
     juce_add_plugin(Gravity
         COMPANY_NAME "Gravity"
         PLUGIN_MANUFACTURER_CODE Grvt
-        PLUGIN_CODE Grv2
+        PLUGIN_CODE ${_gv_code}
         FORMATS VST3 Standalone
-        PRODUCT_NAME "Gravity"
+        PRODUCT_NAME "${_gv_name}"
         IS_SYNTH TRUE
         NEEDS_MIDI_INPUT TRUE
         NEEDS_MIDI_OUTPUT FALSE
@@ -63,6 +73,10 @@ if(GRAVITY_BUILD_PLUGIN)
     endif()
 
     # ---- IA: ONNX Runtime (se descarga al configurar; si falla, se compila sin IA y la interfaz lo dice) ----
+    if(GRAVITY_LITE)
+        message(STATUS "Gravity: version LITE, sin IA ni modelo")
+        target_compile_definitions(Gravity PRIVATE GRAVITY_HAS_AI=0 GRAVITY_LITE=1)
+    else()
     set(GRAVITY_ORT_VER "1.20.1" CACHE STRING "Version de ONNX Runtime")
     set(_ort_root ${CMAKE_BINARY_DIR}/ort/onnxruntime-win-x64-${GRAVITY_ORT_VER})
     if(WIN32 AND NOT EXISTS ${_ort_root}/include/onnxruntime_c_api.h)
@@ -111,6 +125,7 @@ if(GRAVITY_BUILD_PLUGIN)
     else()
         message(STATUS "Gravity: sin assets/models/htdemucs_ft_drums.onnx; el plugin lo buscara en el disco del usuario")
     endif()
+    endif()   # GRAVITY_LITE
 
     target_compile_definitions(Gravity PUBLIC
         JUCE_WEB_BROWSER=0
